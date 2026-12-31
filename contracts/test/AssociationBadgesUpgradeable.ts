@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import hre from "hardhat";
@@ -248,5 +249,57 @@ describe("AssociationBadgesUpgradeable", () => {
     assert.equal((await v4.eventConfig(1n))[0], 3n);
     await (await v4.increaseMaxSupply([1n], 10n)).wait();
     assert.equal((await v4.eventConfig(1n))[0], 10n);
+  });
+
+  it("ships exactly this V5 build to the admin page", async () => {
+    const page = await readFile(
+      new URL("../../frontend-astro/src/lib/issuer-batch-implementation.ts", import.meta.url),
+      "utf8",
+    );
+    const { bytecode } = await ethers.getContractFactory("AssociationBadgesUpgradeableV5");
+    assert.ok(page.includes(`"${bytecode}"`), "re-export issuer-batch-implementation.ts");
+  });
+
+  it("upgrades to V5 and creates several events in the same transaction, keeping state", async () => {
+    const contract = await networkHelpers.loadFixture(deployFixture);
+    const proxyAddress = await contract.getAddress();
+    const deadline = BigInt((await networkHelpers.time.latest()) + 3600);
+    const nonce = ethers.zeroPadValue(ethers.toBeHex(300), 32);
+    const sig = await authorization(proxyAddress, collector.address, nonce, deadline);
+    await (await contract.claimFor(collector.address, 1n, deadline, nonce, sig)).wait();
+    for (const version of ["V2", "V3", "V4"]) {
+      const f = await ethers.getContractFactory(`AssociationBadgesUpgradeable${version}`, owner);
+      await (await upgradesApi.upgradeProxy(proxyAddress, f, { kind: "uups" })).waitForDeployment();
+    }
+    const uris = [17, 18, 19].map((id) => `https://example.test/events/${id}.json`);
+    const v5Factory = await ethers.getContractFactory("AssociationBadgesUpgradeableV5", owner);
+    const v5 = await upgradesApi.upgradeProxy(proxyAddress, v5Factory, {
+      kind: "uups",
+      call: { fn: "createEvents", args: [[17n, 18n, 19n], [3000n, 200n, 1n], uris] },
+    });
+    await v5.waitForDeployment();
+    assert.equal(await v5.implementationVersion(), 5n);
+    assert.equal(await v5.owner(), owner.address);
+    assert.equal(await v5.claimSigner(), signer.address);
+    assert.equal(await v5.name(), "底加（TĪ-TSIA）：有來過，就會記底加");
+    assert.equal((await v5.eventConfig(1n))[2], eventMetadataUri);
+    assert.equal(await v5.hasClaimed(1n, collector.address), true);
+    assert.equal(await v5["totalSupply(uint256)"](1n), 1n);
+    assert.deepEqual([...(await v5.eventConfig(17n))], [3000n, true, uris[0]]);
+    assert.deepEqual([...(await v5.eventConfig(19n))], [1n, true, uris[2]]);
+
+    // Only the owner can batch, and one bad entry leaves nothing behind.
+    await assert.rejects(
+      (v5.connect(collector) as any).createEvents([30n], [1n], ["x"]),
+      /OwnableUnauthorizedAccount/,
+    );
+    await assert.rejects(v5.createEvents([30n, 17n], [1n, 1n], ["x", "y"]), /EventAlreadyExists/);
+    await assert.rejects(v5.createEvents([30n, 30n], [1n, 1n], ["x", "y"]), /EventAlreadyExists/);
+    await assert.rejects(v5.createEvents([30n, 31n], [1n, 0n], ["x", "y"]), /InvalidMaxSupply/);
+    await assert.rejects(v5.createEvents([30n, 31n], [1n, 1n], ["x", ""]), /InvalidMetadataURI/);
+    await assert.rejects(v5.createEvents([30n, 31n], [1n], ["x", "y"]), /BatchLengthMismatch/);
+    await assert.rejects(v5.eventConfig(30n), /EventDoesNotExist/);
+    await (await v5.createEvents([30n, 31n], [5n, 6n], ["x", "y"])).wait();
+    assert.equal((await v5.eventConfig(31n))[0], 6n);
   });
 });

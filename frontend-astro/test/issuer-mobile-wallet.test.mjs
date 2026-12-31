@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createMobilePairing } from "../src/lib/issuer-mobile-wallet.ts";
-import { requireOwnerWallet, ISSUER_OWNER } from "../src/lib/issuer-wallet.ts";
+import { requireOwnerWallet } from "../src/lib/issuer-wallet.ts";
 import { waitForConnection } from "../src/lib/issuer-connection-wait.ts";
 
 test("a stalled SDK initialization returns the timeout reason without waiting forever", async () => {
@@ -28,7 +28,9 @@ test("an aborted connection setup cannot return a late initialization result", a
   );
 });
 
+const ISSUER_OWNER = "0xb3492740f78c046b5bd6c6d4c188623bcecc36ac";
 const options = {
+  role: "signer",
   projectId: "a".repeat(32),
   origin: "https://admin.poap.blocktrend.today",
   onUri() {},
@@ -87,7 +89,7 @@ test("QR pairing and owner verification never sign, switch chains, or send a tra
   const wallet = await pairing.connect();
   assert.equal(uris.length, 1);
   assert.equal(provider.listenerCount("display_uri"), 0);
-  assert.equal(await requireOwnerWallet(wallet.provider, true), ISSUER_OWNER);
+  assert.equal(await requireOwnerWallet(wallet.provider, ISSUER_OWNER, true), ISSUER_OWNER);
   assert.deepEqual(provider.requests, []);
   await assert.rejects(wallet.provider.request({ method: "personal_sign" }), /未允許/);
   assert.deepEqual(provider.requests, []);
@@ -97,10 +99,10 @@ test("a mobile wallet with the wrong account or chain cannot pass owner verifica
   const provider = mockProvider();
   const wallet = await (await createMobilePairing(options, async () => provider)).connect();
   provider.accounts = ["0x0000000000000000000000000000000000000001"];
-  await assert.rejects(requireOwnerWallet(wallet.provider, true), /owner/);
+  await assert.rejects(requireOwnerWallet(wallet.provider, ISSUER_OWNER, true), /不能發行/);
   provider.accounts = [ISSUER_OWNER];
   provider.chainId = 1;
-  await assert.rejects(requireOwnerWallet(wallet.provider, true), /Base/);
+  await assert.rejects(requireOwnerWallet(wallet.provider, ISSUER_OWNER, true), /Base/);
   assert.deepEqual(provider.requests, []);
 });
 

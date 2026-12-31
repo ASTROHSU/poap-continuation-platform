@@ -9,10 +9,11 @@ import {
 import {
   issuancePlan,
   issuerAbi,
+  issuanceCalldata,
   ISSUER_CONTRACT,
-  ISSUER_OWNER,
 } from "../frontend-astro/src/lib/issuer-issuance";
 
+const ISSUER_OWNER = "0xb3492740f78c046b5bd6c6d4c188623bcecc36ac";
 const bindings = env as any;
 const slug = "platform-operations-okx-bybit-2026-11";
 const event = {
@@ -225,20 +226,10 @@ describe("on-chain max supply synchronization", () => {
     expect(replay.claimUrl).toBe(issued.claimUrl);
   });
 
-  it("rejects a lower on-chain cap or a different owner without writes", async () => {
+  it("rejects a lower on-chain cap without writes", async () => {
     await synchronizeIssuerIssuance(bindings, identity, slug, hash, client());
     await expect(
       synchronizeIssuerSupply(bindings, identity, slug, chainSupply(100n)),
-    ).rejects.toMatchObject({ code: "issuer_supply_mismatch" });
-    const otherOwner = {
-      readContract: vi.fn(async ({ functionName }: { functionName: string }) =>
-        functionName === "owner"
-          ? "0x0000000000000000000000000000000000000001"
-          : [3000n, true, plan.metadataUri],
-      ),
-    } as any;
-    await expect(
-      synchronizeIssuerSupply(bindings, identity, slug, otherOwner),
     ).rejects.toMatchObject({ code: "issuer_supply_mismatch" });
     expect(await counts()).toEqual({ slots: 200, pools: 1, max: 200 });
   });
@@ -280,5 +271,59 @@ describe("on-chain max supply synchronization", () => {
     const result = await synchronizeIssuerIssuance(bindings, identity, slug, hash, c);
     expect(result.event.status).toBe("published");
     expect(await counts()).toEqual({ slots: 3000, pools: 1, max: 3000 });
+  });
+
+  it("publishes every event of one batch transaction, signed by whichever wallet owns the contract", async () => {
+    const second = { ...event, slug: "december-book-club-2026", title: "12 月線上讀書會" };
+    const secondPlan = issuancePlan(second)!;
+    await bindings.LIVE_DB.prepare(
+      `INSERT INTO live_events (event_id,slug,title,image_url,starts_at,claim_opens_at,claim_closes_at,chain_id,max_supply,claim_mode,status) VALUES ('event-second',?,?,?,'2026-12-06T12:30:00Z','2026-12-05T16:00:00Z','2026-12-22T16:00:00Z',8453,200,'shared','draft')`,
+    )
+      .bind(second.slug, second.title, second.imageUrl)
+      .run();
+    await bindings.ARCHIVE_BUCKET.put(
+      `live/events/${second.slug}/metadata.json`,
+      JSON.stringify({ name: second.title, image: second.imageUrl }),
+    );
+    const plans = [plan, secondPlan];
+    const c = client();
+    const from = `0x${"12".repeat(20)}`;
+    c.getTransaction.mockResolvedValue({
+      to: ISSUER_CONTRACT,
+      from,
+      value: 0n,
+      input: issuanceCalldata(plans),
+    });
+    c.getTransactionReceipt.mockResolvedValue({
+      to: ISSUER_CONTRACT,
+      from,
+      status: "success",
+      blockNumber: 100n,
+      logs: plans.map((item) => ({
+        address: ISSUER_CONTRACT,
+        topics: encodeEventTopics({
+          abi: issuerAbi,
+          eventName: "EventConfigured",
+          args: { tokenId: BigInt(item.tokenId) },
+        }),
+        data: encodeAbiParameters(
+          [{ type: "uint256" }, { type: "string" }],
+          [200n, item.metadataUri],
+        ),
+      })),
+    });
+    c.readContract.mockImplementation(async ({ args }: { args: [bigint] }) => [
+      200n,
+      true,
+      plans.find((item) => BigInt(item.tokenId) === args[0])!.metadataUri,
+    ]);
+    const results = await Promise.all(
+      [slug, second.slug].map((item) =>
+        synchronizeIssuerIssuance(bindings, identity, item, hash, c),
+      ),
+    );
+    expect(results.map((result) => result.event.tokenId)).toEqual(["11", "12"]);
+    expect(new Set(results.map((result) => result.claimUrl)).size).toBe(2);
+    expect(await counts()).toMatchObject({ slots: 400, pools: 2 });
   });
 });

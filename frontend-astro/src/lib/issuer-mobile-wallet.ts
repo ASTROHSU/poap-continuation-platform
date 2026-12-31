@@ -12,6 +12,8 @@ export interface MobileProvider {
   removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
+export const MOBILE_WALLET = "mobile-walletconnect";
+
 export interface MobilePairing {
   connect(): Promise<WalletChoice>;
   cancel(): Promise<void>;
@@ -24,10 +26,16 @@ export function mobileProjectId(value: string | undefined): string {
   return id;
 }
 
-async function initialize(projectId: string, origin: string): Promise<MobileProvider> {
+async function initialize(
+  projectId: string,
+  origin: string,
+  role: string,
+): Promise<MobileProvider> {
   const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
   return EthereumProvider.init({
     projectId,
+    // Sessions are stored per role, so changing the signing wallet can hold both at once.
+    customStoragePrefix: role,
     chains: [8453],
     methods: ["eth_sendTransaction"],
     optionalMethods: [],
@@ -47,11 +55,11 @@ async function initialize(projectId: string, origin: string): Promise<MobileProv
 }
 
 export async function createMobilePairing(
-  options: { projectId: string; origin: string; onUri: (uri: string) => void },
+  options: { projectId: string; origin: string; role: string; onUri: (uri: string) => void },
   init: typeof initialize = initialize,
 ): Promise<MobilePairing> {
   const projectId = mobileProjectId(options.projectId);
-  const provider = await init(projectId, options.origin);
+  const provider = await init(projectId, options.origin, options.role);
   let cancelled = false;
   let connecting = false;
   let rejectCancelled: ((error: Error) => void) | undefined;
@@ -111,8 +119,8 @@ export async function createMobilePairing(
         }
         requireSession();
         return {
-          id: "rabby-mobile-walletconnect",
-          name: "手機 Rabby（WalletConnect）",
+          id: MOBILE_WALLET,
+          name: "手機錢包",
           provider: wallet,
         };
       } finally {

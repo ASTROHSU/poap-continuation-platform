@@ -83,3 +83,11 @@ Magic Dashboard 也必須把 `https://admin.poap.blocktrend.today` 加入允許�
 登入工作階段 12 小時，存於 HttpOnly、SameSite=Strict cookie。Passkey 的管理者 Email 移出
 `ISSUER_ADMIN_EMAILS` 後立即失效。後台至少保留一把 Passkey；全部遺失時，由可操作正式 Cloudflare
 帳號的人執行 `npm run admin:recovery -- <管理者 Email> --confirm-remote`，取得 15 分鐘內有效、只能用一次的註冊連結。
+
+## 一次發行多個活動與更換簽名錢包
+
+- 首頁勾選的草稿會用一筆交易發行。先套用 `0015_shared_issuance_transaction.sql`，再發布 Worker 與前端。
+- 第一次發行兩個以上活動時，錢包會確認兩次：放上 `AssociationBadgesUpgradeableV5`（固定 CREATE2 地址），再升級並發行。之後都只要一次。
+- 簽名錢包在首頁最下方「簽名錢包」更換：目前的錢包指定、新錢包接手，各確認一次。新錢包接手前，權限不變。後台不寫死 owner，一律讀鏈上現況。
+- 已上鏈但後台仍是草稿的活動，打開首頁會自動補同步，不需要再簽名。
+- 介面完整流程可在本機 Base 分叉上驗證，見 `frontend-astro/test/browser/admin.mjs`。

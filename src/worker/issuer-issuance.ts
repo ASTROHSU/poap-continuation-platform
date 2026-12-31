@@ -5,7 +5,6 @@ import {
   issuerAbi,
   MAX_SUPPLY_LIMIT,
   ISSUER_CONTRACT,
-  ISSUER_OWNER,
   verifyIssuanceReceipt,
 } from "../../frontend-astro/src/lib/issuer-issuance";
 import { encryptEmail, decryptEmail, randomToken, sha256Hex } from "./email-auth";
@@ -31,14 +30,19 @@ const clientFor = (env: IssuanceEnv) =>
     transport: http(env.BASE_MAINNET_RPC_URL, { timeout: 15_000, retryCount: 0 }),
   });
 
-// One-time recovery of the three owner-signed transactions from 2026-11-11.
+// One-time recovery of owner-signed transactions whose platform sync never completed
+// (three from 2026-11-11, two from 2026-12-31).
 // These are evidence candidates only: the same full verification runs before any write.
+const recoveryOwner = "0xb3492740f78c046b5bd6c6d4c188623bcecc36ac";
 const recoveryTransactions: Record<string, Hash> = {
   "platform-operations-okx-bybit-2026-11":
     "0xbf162328c05cae24268dba307f7fa7e72a15663fc3dab5a6a6a4495c7b30e1e2",
   "december-book-club-2026": "0x1f6ae79f2ca32be4acaf5e408295a50d0183e6415d6cae0cb4fa3d6bedf3fc64",
   "platform-operations-firstrade-etoro-2026-12":
     "0x50855fb70b3f90e71e6f13464747990b9eb00d8113b74f5b8d76efa1f2f5b137",
+  "charity-annual-meeting-2027":
+    "0xcc11580835fb50705022a7acd475abd1b1c7a2c44b91d93e438ec1a141dde2dc",
+  "abundance-promoter-2027": "0x08e3aee4771476bb7e2874f5e8d6fc310bf731a4d8200d1b9512494d93a19c14",
 };
 
 export async function synchronizeIssuerIssuance(
@@ -70,8 +74,7 @@ export async function synchronizeIssuerIssuance(
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash))
     throw new ApiError(400, "請提供發行交易 hash。", "issuer_sync_hash_required");
   const verified = await verifyIssuanceReceipt(client, plan, hash as Hash);
-  const [owner, config, metadataObject] = await Promise.all([
-    client.readContract({ address: ISSUER_CONTRACT, abi: issuerAbi, functionName: "owner" }),
+  const [config, metadataObject] = await Promise.all([
     client.readContract({
       address: ISSUER_CONTRACT,
       abi: issuerAbi,
@@ -82,7 +85,6 @@ export async function synchronizeIssuerIssuance(
   ]);
   const metadata = await metadataObject?.json<{ name: string; image: string }>();
   if (
-    owner.toLowerCase() !== ISSUER_OWNER ||
     config[0] !== BigInt(plan.maxSupply) ||
     !config[1] ||
     config[2] !== plan.metadataUri ||
@@ -195,10 +197,13 @@ export async function recoverIssuerIssuances(env: IssuanceEnv) {
       .first();
     if (!row) continue;
     try {
-      await synchronizeIssuerIssuance(env, { email: "", address: ISSUER_OWNER }, slug, hash);
+      await synchronizeIssuerIssuance(env, { email: "", address: recoveryOwner }, slug, hash);
       synchronized++;
-    } catch {
-      console.error("Owner issuance recovery will retry", { slug });
+    } catch (error) {
+      console.error("Owner issuance recovery will retry", {
+        slug,
+        reason: error instanceof ApiError ? error.code : (error as Error).message.slice(0, 200),
+      });
     }
   }
   return { synchronized };
@@ -260,17 +265,12 @@ export async function synchronizeIssuerSupply(
     .bind(current.eventId)
     .first<IssuanceRow>();
   if (!issuance) throw new ApiError(409, "找不到發行紀錄。", "issuer_supply_unsupported");
-  const [owner, config] = await Promise.all([
-    client.readContract({ address: ISSUER_CONTRACT, abi: issuerAbi, functionName: "owner" }),
-    client.readContract({
-      address: ISSUER_CONTRACT,
-      abi: issuerAbi,
-      functionName: "eventConfig",
-      args: [BigInt(current.tokenId)],
-    }),
-  ]);
-  if (owner.toLowerCase() !== ISSUER_OWNER)
-    throw new ApiError(409, "合約 owner 不符，已停止同步。", "issuer_supply_mismatch");
+  const config = await client.readContract({
+    address: ISSUER_CONTRACT,
+    abi: issuerAbi,
+    functionName: "eventConfig",
+    args: [BigInt(current.tokenId)],
+  });
   const onChain = config[0];
   if (onChain > BigInt(MAX_SUPPLY_LIMIT))
     throw new ApiError(409, "鏈上份數超過平台上限，已停止同步。", "issuer_supply_mismatch");
