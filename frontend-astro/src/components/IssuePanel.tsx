@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Hash } from "viem";
 import {
+  confirmed,
   contractOwner,
   findIssuance,
   issuancePlan,
@@ -12,6 +13,7 @@ import {
   requireOwnerWallet,
   shortAddress,
   type IssuanceEvent,
+  type IssuancePlan,
   type IssuanceStep,
   type WalletChoice,
 } from "../lib/issuer-wallet";
@@ -81,19 +83,13 @@ export default function IssuePanel({
 
   async function finish(targets: IssuanceEvent[], hash: Hash) {
     setMessage("已送出，正在等 Base 確認…");
-    const receipt = await issuerPublicClient().waitForTransactionReceipt({
-      hash,
-      confirmations: 2,
-      timeout: 120_000,
-    });
-    if (receipt.status !== "success") {
+    if (!(await confirmed(issuerPublicClient(), hash))) {
       for (const event of targets) localStorage.removeItem(journalKey(issuancePlan(event)!));
       throw new Error("交易在鏈上失敗，沒有發行任何活動。可以再試一次。");
     }
     for (const [index, event] of targets.entries()) {
       setMessage(`正在產生領取連結（${index + 1}／${targets.length}）：${event.title}`);
-      // The wallet may have sped the transaction up; the receipt carries the final hash.
-      const { claimUrl } = await onSynchronize(event.slug, receipt.transactionHash);
+      const { claimUrl } = await onSynchronize(event.slug, hash);
       localStorage.removeItem(journalKey(issuancePlan(event)!));
       setIssued((current) => [...current, { slug: event.slug, title: event.title, claimUrl }]);
     }
@@ -106,13 +102,24 @@ export default function IssuePanel({
     const byHash = new Map<Hash, IssuanceEvent[]>();
     for (const event of targets) {
       const plan = issuancePlan(event)!;
-      const hash =
-        loadJournal(localStorage, plan)?.hash ?? (await findIssuance(issuerPublicClient(), plan));
+      const hash = loadJournal(localStorage, plan)?.hash ?? (await locate(plan));
       if (hash) byHash.set(hash, [...(byHash.get(hash) ?? []), event]);
       else missing.push(event);
     }
     for (const [hash, group] of byHash) await finish(group, hash);
     setUnknown(missing);
+  }
+
+  // Public nodes sometimes lag and miss a log that exists; asking again settles it.
+  async function locate(plan: IssuancePlan) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await findIssuance(issuerPublicClient(), plan);
+      } catch (failure) {
+        if (attempt === 4) throw failure;
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+      }
+    }
   }
 
   function release(targets: IssuanceEvent[]) {

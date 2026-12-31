@@ -490,29 +490,69 @@ test("a receipt proves each event of a batch or upgrade, and nothing it does not
   );
 });
 
+test("issuing completes from the chain when the phone signs but never answers", async () => {
+  let signed = false;
+  const provider = wallet({
+    eth_sendTransaction: () => {
+      signed = true;
+      return new Promise(() => {});
+    },
+  });
+  const chain = client({
+    readContract: async (args) => {
+      if (args.functionName === "owner") return ISSUER_OWNER;
+      if (!signed) throw missing();
+      return [200n, true, plan.metadataUri];
+    },
+    getBlockNumber: async () => 100n,
+    getContractEvents: async () => [{ transactionHash: hash }],
+  });
+  const store = storage();
+  assert.equal(await issueWithOwnerWallet(input(provider, store, { client: chain })), hash);
+  assert.equal(loadJournal(store, plan).hash, hash);
+});
+
 test("an unknown outcome is resolved from the chain", async () => {
   assert.equal(await findIssuance(client(), plan), null);
   const issued = client({
     readContract: async () => [200n, true, plan.metadataUri],
     getBlockNumber: async () => 1_000_000n,
     getContractEvents: async ({ fromBlock }) =>
-      fromBlock < 950_000n ? [{ transactionHash: hash }] : [],
+      fromBlock < 985_000n ? [{ transactionHash: hash }] : [],
   });
   assert.equal(await findIssuance(issued, plan), hash);
 });
 
 test("hand-over needs the current owner to nominate and the nominee to accept", async () => {
-  const state = (pending) =>
-    client({
-      readContract: async (args) => (args.functionName === "owner" ? ISSUER_OWNER : pending),
-    });
+  // `sent` applies the wallet's transaction, as the chain would.
+  const state = (pending, settled) => {
+    let sent = false;
+    return Object.assign(
+      client({
+        readContract: async (args) => {
+          const now = sent ? settled : { owner: ISSUER_OWNER, pending };
+          return args.functionName === "owner" ? now.owner : now.pending;
+        },
+      }),
+      { settle: () => (sent = true) },
+    );
+  };
   const none = `0x${"0".repeat(40)}`;
   const next = (over) => wallet({ eth_accounts: () => [NEXT_OWNER], ...over });
-  const owner = wallet();
-  await handOver(owner, state(none), { nominate: NEXT_OWNER });
+  // Neither wallet ever answers: the page must notice the result on chain by itself.
+  const silent = (chain) => ({
+    eth_sendTransaction: () => {
+      chain.settle();
+      return new Promise(() => {});
+    },
+  });
+  const nominating = state(none, { owner: ISSUER_OWNER, pending: NEXT_OWNER });
+  const owner = wallet(silent(nominating));
+  await handOver(owner, nominating, { nominate: NEXT_OWNER });
   assert.ok(sent(owner)[0].params[0].data.endsWith(NEXT_OWNER.slice(2)));
-  const accepting = next();
-  await handOver(accepting, state(NEXT_OWNER), "accept");
+  const acceptance = state(NEXT_OWNER, { owner: NEXT_OWNER, pending: none });
+  const accepting = next(silent(acceptance));
+  await handOver(accepting, acceptance, "accept");
   assert.equal(sent(accepting)[0].params[0].from, NEXT_OWNER);
   for (const attempt of [
     () => handOver(next(), state(none), { nominate: NEXT_OWNER }),

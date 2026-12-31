@@ -9,6 +9,24 @@ import {
   type Hex,
   type TransactionReceipt,
 } from "viem";
+export interface IssuanceLogClient {
+  readContract(args: {
+    address: Address;
+    abi: typeof issuerAbi;
+    functionName: "eventConfig";
+    args: [bigint];
+  }): Promise<readonly [bigint, boolean, string]>;
+  getBlockNumber(): Promise<bigint>;
+  getContractEvents(args: {
+    address: Address;
+    abi: typeof issuerAbi;
+    eventName: "EventConfigured";
+    args: { tokenId: bigint };
+    fromBlock: bigint;
+    toBlock: bigint;
+  }): Promise<readonly { transactionHash: Hash }[]>;
+}
+
 export interface IssuanceReceiptClient {
   getChainId(): Promise<number>;
   getBlockNumber(): Promise<bigint>;
@@ -191,4 +209,53 @@ export async function verifyIssuanceReceipt(
   if (block < receipt.blockNumber + 1n)
     throw new Error("交易已上鏈，正等待第二個區塊確認；請稍後再查核，勿重送。");
   return { hash, blockNumber: receipt.blockNumber.toString() };
+}
+
+export function eventMissing(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  for (let current = error; current && typeof current === "object" && !visited.has(current);) {
+    visited.add(current);
+    const item = current as { data?: { errorName?: string }; cause?: unknown };
+    if (item.data?.errorName === "EventDoesNotExist") return true;
+    current = item.cause;
+  }
+  return false;
+}
+
+/**
+ * For a request whose outcome is unknown (the phone dropped off after signing): the transaction
+ * that created this event, or null when the event does not exist on chain.
+ */
+export async function findIssuance(
+  client: IssuanceLogClient,
+  plan: IssuancePlan,
+  lookback = 300_000n,
+) {
+  try {
+    await client.readContract({
+      address: ISSUER_CONTRACT,
+      abi: issuerAbi,
+      functionName: "eventConfig",
+      args: [BigInt(plan.tokenId)],
+    });
+  } catch (error) {
+    if (eventMissing(error)) return null;
+    throw error;
+  }
+  // Every configured node accepts 9,000 blocks (some refuse 10,001), so walk back about a week
+  // of 2-second blocks in slices of that size.
+  const latest = await client.getBlockNumber();
+  const slice = 9_000n;
+  for (let to = latest; to > 0n && latest - to < lookback; to -= slice) {
+    const [log] = await client.getContractEvents({
+      address: ISSUER_CONTRACT,
+      abi: issuerAbi,
+      eventName: "EventConfigured",
+      args: { tokenId: BigInt(plan.tokenId) },
+      fromBlock: to > slice ? to - slice + 1n : 0n,
+      toBlock: to,
+    });
+    if (log) return log.transactionHash;
+  }
+  throw new Error("活動已在鏈上，但找不到交易紀錄，請聯絡維護者。");
 }

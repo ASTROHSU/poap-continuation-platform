@@ -58,7 +58,8 @@ export async function createMobilePairing({ role, onUri }) {
       if (method === "eth_chainId") return "0x2105";
       const result = await window.testSend(params[0]);
       if (result.code) throw Object.assign(new Error("rejected"), result);
-      return result;
+      // Real phones often broadcast without ever answering, so this one never does.
+      return new Promise(() => {});
     },
   };
   return {
@@ -100,7 +101,8 @@ try {
   await page.route("**/src/lib/issuer-mobile-wallet.ts*", (route) =>
     route.fulfill({ contentType: "application/javascript", body: mobile }),
   );
-  await page.route("https://base-rpc.publicnode.com/**", async (route) => {
+  // Every node the page may ask, including fallbacks, must answer from the fork.
+  await page.route(/^https:\/\/(base-rpc\.publicnode\.com|mainnet\.base\.org)/, async (route) => {
     const response = await fetch(FORK, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -149,7 +151,8 @@ try {
   });
 
   await page.goto("http://127.0.0.1:4317/");
-  if (stranded.length) await page.getByText(`已發行 ${stranded.length} 個活動`).waitFor();
+  if (stranded.length)
+    await page.getByText(`已發行 ${stranded.length} 個活動`).waitFor({ timeout: 60_000 });
   assert.ok(stranded.every((event) => event.status === "published"));
   assert.equal(sent.length, 0);
   const button = page.getByRole("button", { name: `簽名發行 ${drafts.length} 個活動` });

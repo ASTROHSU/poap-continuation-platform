@@ -169,7 +169,7 @@ describe("verified issuer synchronization", () => {
     await expect(
       synchronizeIssuerIssuance(bindings, identity, slug, hash, client()),
     ).rejects.toMatchObject({ code: "issuer_sync_status" });
-    expect(await recoverIssuerIssuances(bindings)).toEqual({ synchronized: 0 });
+    expect(await recoverIssuerIssuances(bindings, client())).toEqual({ synchronized: 0 });
     await bindings.LIVE_DB.prepare("UPDATE live_events SET status='draft'").run();
     await bindings.LIVE_DB.prepare(
       "INSERT INTO live_claim_codes (code_hash,event_id,access_code_hash) VALUES (?,'event-issuance',?)",
@@ -179,6 +179,32 @@ describe("verified issuer synchronization", () => {
     await expect(
       synchronizeIssuerIssuance(bindings, identity, slug, hash, client()),
     ).rejects.toMatchObject({ code: "issuer_sync_existing_pool" });
+  });
+});
+
+describe("recovery without the admin page", () => {
+  it("publishes drafts that exist on chain and leaves the rest alone", async () => {
+    const c = client();
+    c.getContractEvents = vi.fn(async () => [{ transactionHash: hash }]);
+    expect(await recoverIssuerIssuances(bindings, c)).toEqual({ synchronized: 1 });
+    expect(await bindings.LIVE_DB.prepare("SELECT status FROM live_events").first()).toEqual({
+      status: "published",
+    });
+    // Nothing left to do, so the node is not asked again.
+    c.readContract.mockClear();
+    expect(await recoverIssuerIssuances(bindings, c)).toEqual({ synchronized: 0 });
+    expect(c.readContract).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for a draft that was never issued", async () => {
+    const c = client();
+    c.readContract.mockRejectedValue(
+      Object.assign(new Error("reverted"), { cause: { data: { errorName: "EventDoesNotExist" } } }),
+    );
+    expect(await recoverIssuerIssuances(bindings, c)).toEqual({ synchronized: 0 });
+    expect(await bindings.LIVE_DB.prepare("SELECT status FROM live_events").first()).toEqual({
+      status: "draft",
+    });
   });
 });
 
