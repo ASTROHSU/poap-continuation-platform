@@ -1,11 +1,13 @@
 import { createPublicClient, fallback, http, type Hash } from "viem";
 import { base } from "viem/chains";
 import {
+  findIssuance,
   issuancePlan,
   issuerAbi,
   MAX_SUPPLY_LIMIT,
   ISSUER_CONTRACT,
   verifyIssuanceReceipt,
+  type IssuanceEvent,
 } from "../../frontend-astro/src/lib/issuer-issuance";
 import { encryptEmail, decryptEmail, randomToken, sha256Hex } from "./email-auth";
 import { loadIssuerEvent, type IssuerAdminIdentity } from "./issuer-admin";
@@ -45,21 +47,6 @@ export const clientFor = (
     ),
   });
 
-// One-time recovery of owner-signed transactions whose platform sync never completed
-// (three from 2026-11-11, two from 2026-12-31).
-// These are evidence candidates only: the same full verification runs before any write.
-const recoveryOwner = "0xb3492740f78c046b5bd6c6d4c188623bcecc36ac";
-const recoveryTransactions: Record<string, Hash> = {
-  "platform-operations-okx-bybit-2026-11":
-    "0xbf162328c05cae24268dba307f7fa7e72a15663fc3dab5a6a6a4495c7b30e1e2",
-  "december-book-club-2026": "0x1f6ae79f2ca32be4acaf5e408295a50d0183e6415d6cae0cb4fa3d6bedf3fc64",
-  "platform-operations-firstrade-etoro-2026-12":
-    "0x50855fb70b3f90e71e6f13464747990b9eb00d8113b74f5b8d76efa1f2f5b137",
-  "charity-annual-meeting-2027":
-    "0xcc11580835fb50705022a7acd475abd1b1c7a2c44b91d93e438ec1a141dde2dc",
-  "abundance-promoter-2027": "0x08e3aee4771476bb7e2874f5e8d6fc310bf731a4d8200d1b9512494d93a19c14",
-};
-
 export async function synchronizeIssuerIssuance(
   env: IssuanceEnv,
   identity: IssuerAdminIdentity,
@@ -85,7 +72,7 @@ export async function synchronizeIssuerIssuance(
       throw new ApiError(409, "已有不同的發行回執，請重新載入。", "issuer_sync_conflict");
     return result(existing);
   }
-  const hash = hashInput ?? recoveryTransactions[slug];
+  const hash = hashInput;
   if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash))
     throw new ApiError(400, "請提供發行交易 hash。", "issuer_sync_hash_required");
   const verified = await verifyIssuanceReceipt(client, plan, hash as Hash);
@@ -201,28 +188,37 @@ export async function synchronizeIssuerIssuance(
   }
 }
 
-export async function recoverIssuerIssuances(env: IssuanceEnv) {
+/**
+ * Completes events that exist on chain but are still drafts here, so issuing never depends on
+ * the admin page staying open or a phone wallet answering it. Runs every minute; without
+ * issuable drafts it makes no node requests.
+ */
+export async function recoverIssuerIssuances(env: IssuanceEnv, client = clientFor(env)) {
+  const { results: drafts } = await env.LIVE_DB.prepare(
+    `SELECT slug, title, image_url imageUrl, chain_id chainId, max_supply maxSupply,
+      token_id tokenId, contract_address contractAddress
+    FROM live_events WHERE status='draft' AND claim_mode='shared'`,
+  ).all<IssuanceEvent>();
   let synchronized = 0;
-  for (const [slug, hash] of Object.entries(recoveryTransactions)) {
-    const row = await env.LIVE_DB.prepare(
-      `SELECT e.event_id FROM live_events e LEFT JOIN live_event_issuances i ON i.event_id=e.event_id
-      WHERE e.slug=? AND e.status='draft' AND i.event_id IS NULL`,
-    )
-      .bind(slug)
-      .first();
-    if (!row) continue;
+  for (const draft of drafts) {
     try {
-      await synchronizeIssuerIssuance(env, { email: "", address: recoveryOwner }, slug, hash);
+      const plan = issuancePlan(draft);
+      const hash = plan && (await findIssuance(client, plan));
+      if (!hash) continue;
+      await synchronizeIssuerIssuance(env, recoveryIdentity, draft.slug, hash, client);
       synchronized++;
     } catch (error) {
       console.error("Owner issuance recovery will retry", {
-        slug,
+        slug: draft.slug,
         reason: error instanceof ApiError ? error.code : (error as Error).message.slice(0, 200),
       });
     }
   }
   return { synchronized };
 }
+
+// Recorded as the verifier when no signed-in admin triggered the synchronization.
+const recoveryIdentity: IssuerAdminIdentity = { email: "", address: ISSUER_CONTRACT };
 
 // 90 slot hashes + 2 bindings stay below D1's 100 bound-parameter limit per statement;
 // a batch counts as one query against the per-invocation limit.

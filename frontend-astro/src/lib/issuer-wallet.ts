@@ -16,12 +16,15 @@ export {
   ISSUER_CHAIN,
   issuerAbi,
   issuancePlan,
+  findIssuance,
   verifyIssuanceReceipt,
 } from "./issuer-issuance.ts";
 export type { IssuanceEvent, IssuancePlan } from "./issuer-issuance.ts";
 import {
   BATCH_IMPLEMENTATION,
   BATCH_VERSION,
+  eventMissing,
+  findIssuance,
   ISSUER_CONTRACT,
   ISSUER_CHAIN,
   issuerAbi,
@@ -139,17 +142,6 @@ export async function requireOwnerWallet(
 
 export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-function eventMissing(error: unknown): boolean {
-  const visited = new Set<unknown>();
-  for (let current = error; current && typeof current === "object" && !visited.has(current);) {
-    visited.add(current);
-    const item = current as { data?: { errorName?: string }; cause?: unknown };
-    if (item.data?.errorName === "EventDoesNotExist") return true;
-    current = item.cause;
-  }
-  return false;
-}
-
 export async function reviewIssuance(
   client: IssuerPublicClient,
   event: IssuanceEvent,
@@ -226,6 +218,45 @@ async function send(provider: WalletProvider, from: Address, to: Address, data: 
   return hash as Hash;
 }
 
+/** Polls the chain. Read errors only mean "not yet": public nodes fail now and then. */
+export async function until<T>(
+  check: () => Promise<T | null | false | undefined>,
+  options: { signal?: AbortSignal; timeout?: number; interval?: number } = {},
+): Promise<T> {
+  const deadline = Date.now() + (options.timeout ?? 120_000);
+  for (;;) {
+    if (options.signal?.aborted) throw new Error("已停止等待。");
+    const value = await check().catch(() => null);
+    if (value) return value;
+    if (Date.now() > deadline)
+      throw new Error("等了一段時間還沒看到交易上鏈。如果錢包顯示已完成，重新整理頁面就會接著做。");
+    await new Promise((resolve) => setTimeout(resolve, options.interval ?? 2_000));
+  }
+}
+
+/**
+ * Sends a request to the wallet but finishes on whichever comes first: the wallet's answer or
+ * the result showing up on chain. Phone wallets often sign and broadcast, then never deliver
+ * the answer back to this page.
+ */
+async function sendAndWatch<T>(request: Promise<T>, onChain: () => Promise<T | null | false>) {
+  const watching = new AbortController();
+  const seen = until(onChain, { signal: watching.signal, timeout: 15 * 60_000 });
+  seen.catch(() => {});
+  try {
+    return await Promise.race([request, seen]);
+  } finally {
+    watching.abort();
+  }
+}
+
+/** Waits for a transaction plus one more block, which the server also requires. */
+export async function confirmed(client: IssuerPublicClient, hash: Hash) {
+  const receipt = await until(() => client.getTransactionReceipt({ hash }));
+  await until(async () => (await client.getBlockNumber()) > receipt.blockNumber);
+  return receipt.status === "success";
+}
+
 /** Whether issuing these events needs the one-time contract upgrade first. */
 export async function needsBatchUpgrade(client: IssuerPublicClient, eventCount: number) {
   if (eventCount < 2) return false;
@@ -284,14 +315,12 @@ export async function issueWithOwnerWallet(input: {
     const { batchImplementationCode } = await import("./issuer-batch-implementation.ts");
     current();
     onStep?.({ signature: 1, of: signatures });
-    await send(provider, owner, FACTORY, concat([zeroHash, batchImplementationCode]));
+    await sendAndWatch<unknown>(
+      send(provider, owner, FACTORY, concat([zeroHash, batchImplementationCode])),
+      () => implementationReady(client),
+    );
     onStep?.("preparing");
-    const deadline = Date.now() + 90_000;
-    while (!(await implementationReady(client))) {
-      if (Date.now() > deadline)
-        throw new Error("第一筆交易還在等待確認。請稍等一下再按一次發行，會從這裡接著做。");
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-    }
+    await until(() => implementationReady(client));
   }
 
   const data = issuanceCalldata(plans, upgrade);
@@ -308,7 +337,10 @@ export async function issueWithOwnerWallet(input: {
   record({ phase: "wallet" });
   onStep?.({ signature: signatures, of: signatures });
   try {
-    const hash = await send(provider, owner, ISSUER_CONTRACT, data);
+    const hash = await sendAndWatch(send(provider, owner, ISSUER_CONTRACT, data), () =>
+      // Just sent, so it can only be in the newest blocks.
+      findIssuance(client, plans[0]!, 1n),
+    );
     record({ phase: "pending", hash });
     return hash;
   } catch (error) {
@@ -338,39 +370,6 @@ export async function issuedOnChain(client: IssuerPublicClient, events: Issuance
     }),
   );
   return new Set(events.filter((_, index) => found[index]).map((event) => event.slug));
-}
-
-/**
- * For a request whose outcome is unknown (the phone dropped off after signing): the transaction
- * that created this event, or null when the event does not exist on chain.
- */
-export async function findIssuance(client: IssuerPublicClient, plan: IssuancePlan) {
-  try {
-    await client.readContract({
-      address: ISSUER_CONTRACT,
-      abi: issuerAbi,
-      functionName: "eventConfig",
-      args: [BigInt(plan.tokenId)],
-    });
-  } catch (error) {
-    if (eventMissing(error)) return null;
-    throw error;
-  }
-  // Public nodes cap log ranges, so walk back about a week of 2-second blocks in slices.
-  const latest = await client.getBlockNumber();
-  const slice = 40_000n;
-  for (let to = latest; to > 0n && latest - to < 320_000n; to -= slice) {
-    const [log] = await client.getContractEvents({
-      address: ISSUER_CONTRACT,
-      abi: issuerAbi,
-      eventName: "EventConfigured",
-      args: { tokenId: BigInt(plan.tokenId) },
-      fromBlock: to > slice ? to - slice + 1n : 0n,
-      toBlock: to,
-    });
-    if (log) return log.transactionHash;
-  }
-  throw new Error("活動已在鏈上，但找不到交易紀錄，請聯絡維護者。");
 }
 
 export async function ownership(client: IssuerPublicClient) {
@@ -412,5 +411,10 @@ export async function handOver(
           args: [step.nominate],
         });
   await client.call({ account, to: ISSUER_CONTRACT, data });
-  return send(provider, account, ISSUER_CONTRACT, data);
+  const complete = async () => {
+    const now = await ownership(client);
+    return step === "accept" ? now.owner === account : now.pending === step.nominate;
+  };
+  await sendAndWatch<unknown>(send(provider, account, ISSUER_CONTRACT, data), complete);
+  await until(complete);
 }

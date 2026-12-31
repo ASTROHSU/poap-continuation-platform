@@ -54,16 +54,6 @@ export default function ChangeSigner({
       setBalance(await issuerPublicClient().getBalance({ address: account }));
     });
 
-  const confirmed = async (hash: `0x${string}`) => {
-    setMessage("已送出，正在等 Base 確認…");
-    const receipt = await issuerPublicClient().waitForTransactionReceipt({
-      hash,
-      confirmations: 2,
-      timeout: 120_000,
-    });
-    if (receipt.status !== "success") throw new Error("交易在鏈上失敗，權限沒有變更。");
-  };
-
   const nominate = () =>
     run(async () => {
       const target = next.account as Address;
@@ -72,8 +62,8 @@ export default function ChangeSigner({
       const wallet = current.wallet ?? (await current.connectMobile()).wallet;
       await requireOwnerWallet(wallet.provider, (await ownership(client)).owner);
       setMessage(`請在目前的錢包確認，把權限交給 ${shortAddress(target)}。`);
-      await confirmed(await handOver(wallet.provider, client, { nominate: target }));
-      await current.disconnect();
+      await handOver(wallet.provider, client, { nominate: target });
+      void current.disconnect();
       await onChanged();
     });
 
@@ -82,9 +72,9 @@ export default function ChangeSigner({
       setMessage("正在連接新錢包…");
       const wallet = next.wallet ?? (await next.connectMobile()).wallet;
       setMessage("請在新錢包確認接手。Tangem 會請你碰一下卡片。");
-      await confirmed(await handOver(wallet.provider, issuerPublicClient(), "accept"));
+      await handOver(wallet.provider, issuerPublicClient(), "accept");
       // Issuing keeps its own connection; the next issue scans the new wallet once.
-      await next.disconnect();
+      void next.disconnect();
       setDone(true);
       await onChanged();
     });
