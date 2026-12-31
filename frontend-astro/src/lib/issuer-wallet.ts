@@ -1,9 +1,17 @@
-import { createPublicClient, http, type Address, type Hash } from "viem";
+import {
+  concat,
+  createPublicClient,
+  encodeFunctionData,
+  http,
+  zeroHash,
+  type Address,
+  type Hash,
+  type Hex,
+} from "viem";
 import { base } from "viem/chains";
 
 export {
   ISSUER_CONTRACT,
-  ISSUER_OWNER,
   ISSUER_CHAIN,
   issuerAbi,
   issuancePlan,
@@ -11,10 +19,12 @@ export {
 } from "./issuer-issuance.ts";
 export type { IssuanceEvent, IssuancePlan } from "./issuer-issuance.ts";
 import {
+  BATCH_IMPLEMENTATION,
+  BATCH_VERSION,
   ISSUER_CONTRACT,
-  ISSUER_OWNER,
   ISSUER_CHAIN,
   issuerAbi,
+  issuanceCalldata,
   issuancePlan,
   type IssuanceEvent,
   type IssuancePlan,
@@ -91,21 +101,37 @@ export function discoverWallets(target: Window, onChoice: (choice: WalletChoice)
   return () => target.removeEventListener("eip6963:announceProvider", announce);
 }
 
-export async function requireOwnerWallet(provider: WalletProvider, connect = false) {
+export const contractOwner = async (client: Pick<IssuerPublicClient, "readContract">) =>
+  (
+    await client.readContract({ address: ISSUER_CONTRACT, abi: issuerAbi, functionName: "owner" })
+  ).toLowerCase() as Address;
+
+/** The wallet's current account on Base, or an error saying what to change in the wallet. */
+export async function walletAccount(provider: WalletProvider, connect = false) {
   const accounts = await provider.request({
     method: connect ? "eth_requestAccounts" : "eth_accounts",
   });
   const chain = await provider.request({ method: "eth_chainId" });
-  if (chain !== "0x2105") throw new Error("請在錢包切換至 Base 主網（8453），再重新連接核對。");
-  if (
-    !Array.isArray(accounts) ||
-    typeof accounts[0] !== "string" ||
-    accounts[0].toLowerCase() !== ISSUER_OWNER
-  ) {
-    throw new Error(`請在錢包選擇合約 owner：${ISSUER_OWNER}`);
-  }
-  return accounts[0].toLowerCase() as Address;
+  if (chain !== "0x2105") throw new Error("請在錢包切換到 Base 網路，再試一次。");
+  if (!Array.isArray(accounts) || !/^0x[0-9a-fA-F]{40}$/.test(String(accounts[0])))
+    throw new Error("錢包沒有提供帳戶，請重新連接。");
+  return String(accounts[0]).toLowerCase() as Address;
 }
+
+export async function requireOwnerWallet(
+  provider: WalletProvider,
+  owner: Address,
+  connect = false,
+) {
+  const account = await walletAccount(provider, connect);
+  if (account !== owner)
+    throw new Error(
+      `這個錢包（${shortAddress(account)}）不能發行。請改用有發行權限的錢包：${shortAddress(owner)}`,
+    );
+  return account;
+}
+
+export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 function eventMissing(error: unknown): boolean {
   const visited = new Set<unknown>();
@@ -124,15 +150,7 @@ export async function reviewIssuance(
   loadMetadata: typeof fetch = fetch,
 ) {
   const plan = issuancePlan(event);
-  if (!plan) throw new Error("此活動不在本次四場發行範圍。");
-  if ((await client.getChainId()) !== ISSUER_CHAIN) throw new Error("唯讀節點網路不符，已停止。");
-  const owner = await client.readContract({
-    address: ISSUER_CONTRACT,
-    abi: issuerAbi,
-    functionName: "owner",
-  });
-  if (owner.toLowerCase() !== ISSUER_OWNER)
-    throw new Error("合約 owner 已變更，請重新確認發行設定。");
+  if (!plan) throw new Error("這個活動還沒有分配 Token 編號。");
   // The private admin hostname proxies the same media; use its same-origin
   // route so metadata verification does not depend on cross-origin CORS.
   const response = await loadMetadata(new URL(plan.metadataUri).pathname, {
@@ -155,7 +173,7 @@ export async function reviewIssuance(
       functionName: "eventConfig",
       args: [BigInt(plan.tokenId)],
     });
-    if (config[0] !== 200n || config[2] !== plan.metadataUri) {
+    if (config[0] !== BigInt(plan.maxSupply) || config[2] !== plan.metadataUri) {
       throw new Error("Token 已被其他活動使用或 metadata 不符，禁止發行。");
     }
     return { plan, issued: true, active: config[1] };
@@ -190,57 +208,203 @@ export function loadJournal(
   return { phase: "uncertain" };
 }
 
-/** Called only by a deliberate user click, inside a cross-tab Web Lock. */
+const FACTORY = "0x4e59b44847b379578588920ca78fbf26c0b4956c" as const;
+
+async function send(provider: WalletProvider, from: Address, to: Address, data: Hex) {
+  const hash = await provider.request({
+    method: "eth_sendTransaction",
+    params: [{ from, to, chainId: "0x2105", value: "0x0", data }],
+  });
+  if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash))
+    throw new Error("錢包沒有回傳交易編號，請到錢包查看這筆交易有沒有送出。");
+  return hash as Hash;
+}
+
+/** Whether issuing these events needs the one-time contract upgrade first. */
+export async function needsBatchUpgrade(client: IssuerPublicClient, eventCount: number) {
+  if (eventCount < 2) return false;
+  const version = await client.readContract({
+    address: ISSUER_CONTRACT,
+    abi: issuerAbi,
+    functionName: "implementationVersion",
+  });
+  return version < BATCH_VERSION;
+}
+
+const implementationReady = async (client: IssuerPublicClient) =>
+  ((await client.getCode({ address: BATCH_IMPLEMENTATION })) ?? "0x") !== "0x";
+
+export type IssuanceStep = { signature: number; of: number } | "preparing" | "checking";
+
+/**
+ * Issues every given event with one owner transaction. Called only by a deliberate user click,
+ * inside a cross-tab Web Lock. The first batch ever also puts the new implementation on chain,
+ * which takes one extra signature; sending that twice is harmless because it is content-addressed.
+ */
 export async function issueWithOwnerWallet(input: {
   provider: WalletProvider;
   client: IssuerPublicClient;
-  event: IssuanceEvent;
+  events: IssuanceEvent[];
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   isCurrent: () => boolean;
   loadMetadata?: typeof fetch;
+  onStep?: (step: IssuanceStep) => void;
 }) {
-  const { provider, client, event, storage, isCurrent } = input;
-  const plan = issuancePlan(event);
-  if (!plan) throw new Error("活動不在發行範圍。");
-  if (loadJournal(storage, plan))
-    throw new Error("已有待確認的錢包請求或交易，禁止重送；請先查核。");
-  const review = await reviewIssuance(client, event, input.loadMetadata);
-  if (review.issued) throw new Error("此活動已發行，禁止重送。");
-  await requireOwnerWallet(provider);
-  await client.simulateContract({
-    address: ISSUER_CONTRACT,
-    abi: issuerAbi,
-    functionName: "createEvent",
-    account: ISSUER_OWNER,
-    args: [BigInt(plan.tokenId), 200n, plan.metadataUri],
+  const { provider, client, events, storage, isCurrent, onStep } = input;
+  onStep?.("checking");
+  const plans = events.map((event) => {
+    const plan = issuancePlan(event);
+    if (!plan) throw new Error(`「${event.title}」還沒有分配 Token 編號。`);
+    if (loadJournal(storage, plan))
+      throw new Error(`「${event.title}」已有待確認的交易，請先查核，不要重送。`);
+    return plan;
   });
-  await requireOwnerWallet(provider);
-  if (!isCurrent()) throw new Error("錢包、網路或活動已變更，請重新核對。");
-  storage.setItem(journalKey(plan), JSON.stringify({ phase: "wallet" }));
-  let hash: unknown;
+  if ((await client.getChainId()) !== ISSUER_CHAIN) throw new Error("唯讀節點網路不符，已停止。");
+  const owner = await contractOwner(client);
+  await requireOwnerWallet(provider, owner);
+  const reviews = await Promise.all(
+    events.map((event) => reviewIssuance(client, event, input.loadMetadata)),
+  );
+  const issued = reviews.findIndex((review) => review.issued);
+  if (issued >= 0) throw new Error(`「${events[issued]?.title}」已發行，不能重複發行。`);
+
+  const upgrade = await needsBatchUpgrade(client, events.length);
+  const deploy = upgrade && !(await implementationReady(client));
+  const signatures = deploy ? 2 : 1;
+  const current = () => {
+    if (!isCurrent()) throw new Error("錢包或網路已變更，請再試一次。");
+  };
+  if (deploy) {
+    const { batchImplementationCode } = await import("./issuer-batch-implementation.ts");
+    current();
+    onStep?.({ signature: 1, of: signatures });
+    await send(provider, owner, FACTORY, concat([zeroHash, batchImplementationCode]));
+    onStep?.("preparing");
+    const deadline = Date.now() + 90_000;
+    while (!(await implementationReady(client))) {
+      if (Date.now() > deadline)
+        throw new Error("第一筆交易還在等待確認。請稍等一下再按一次發行，會從這裡接著做。");
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+
+  const data = issuanceCalldata(plans, upgrade);
+  // Runs the exact transaction against the chain; any problem stops here, before signing.
+  await client.call({ account: owner, to: ISSUER_CONTRACT, data });
+  await requireOwnerWallet(provider, owner);
+  current();
+  const record = (journal: IssuanceJournal | null) => {
+    for (const plan of plans) {
+      if (journal) storage.setItem(journalKey(plan), JSON.stringify(journal));
+      else storage.removeItem(journalKey(plan));
+    }
+  };
+  record({ phase: "wallet" });
+  onStep?.({ signature: signatures, of: signatures });
   try {
-    hash = await provider.request({
-      method: "eth_sendTransaction",
-      params: [
-        {
-          from: ISSUER_OWNER,
-          to: ISSUER_CONTRACT,
-          chainId: "0x2105",
-          value: "0x0",
-          data: plan.data,
-        },
-      ],
-    });
+    const hash = await send(provider, owner, ISSUER_CONTRACT, data);
+    record({ phase: "pending", hash });
+    return hash;
   } catch (error) {
-    if ((error as { code?: number })?.code === 4001) storage.removeItem(journalKey(plan));
-    else storage.setItem(journalKey(plan), JSON.stringify({ phase: "uncertain" }));
+    record((error as { code?: number })?.code === 4001 ? null : { phase: "uncertain" });
     throw error;
   }
-  if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) {
-    storage.setItem(journalKey(plan), JSON.stringify({ phase: "uncertain" }));
-    throw new Error("錢包未回傳可驗證的交易 hash；結果未確定，請勿重送。");
+}
+
+/** Slugs already created on chain. Lets any browser finish what another one started. */
+export async function issuedOnChain(client: IssuerPublicClient, events: IssuanceEvent[]) {
+  const found = await Promise.all(
+    events.map(async (event) => {
+      const plan = issuancePlan(event);
+      if (!plan) return false;
+      try {
+        const [, , uri] = await client.readContract({
+          address: ISSUER_CONTRACT,
+          abi: issuerAbi,
+          functionName: "eventConfig",
+          args: [BigInt(plan.tokenId)],
+        });
+        return uri === plan.metadataUri;
+      } catch (error) {
+        if (eventMissing(error)) return false;
+        throw error;
+      }
+    }),
+  );
+  return new Set(events.filter((_, index) => found[index]).map((event) => event.slug));
+}
+
+/**
+ * For a request whose outcome is unknown (the phone dropped off after signing): the transaction
+ * that created this event, or null when the event does not exist on chain.
+ */
+export async function findIssuance(client: IssuerPublicClient, plan: IssuancePlan) {
+  try {
+    await client.readContract({
+      address: ISSUER_CONTRACT,
+      abi: issuerAbi,
+      functionName: "eventConfig",
+      args: [BigInt(plan.tokenId)],
+    });
+  } catch (error) {
+    if (eventMissing(error)) return null;
+    throw error;
   }
-  const journal: IssuanceJournal = { phase: "pending", hash: hash as Hash };
-  storage.setItem(journalKey(plan), JSON.stringify(journal));
-  return journal;
+  // Public nodes cap log ranges, so walk back about a week of 2-second blocks in slices.
+  const latest = await client.getBlockNumber();
+  const slice = 40_000n;
+  for (let to = latest; to > 0n && latest - to < 320_000n; to -= slice) {
+    const [log] = await client.getContractEvents({
+      address: ISSUER_CONTRACT,
+      abi: issuerAbi,
+      eventName: "EventConfigured",
+      args: { tokenId: BigInt(plan.tokenId) },
+      fromBlock: to > slice ? to - slice + 1n : 0n,
+      toBlock: to,
+    });
+    if (log) return log.transactionHash;
+  }
+  throw new Error("活動已在鏈上，但找不到交易紀錄，請聯絡維護者。");
+}
+
+export async function ownership(client: IssuerPublicClient) {
+  const [owner, pending] = await Promise.all([
+    contractOwner(client),
+    client.readContract({
+      address: ISSUER_CONTRACT,
+      abi: issuerAbi,
+      functionName: "pendingOwner",
+    }),
+  ]);
+  return { owner, pending: /^0x0+$/.test(pending) ? null : (pending.toLowerCase() as Address) };
+}
+
+/**
+ * Hands the contract to another wallet in two transactions: the current owner nominates, then
+ * the new wallet accepts. Nothing changes until the second one, so a wrong or unusable address
+ * can never lock the contract.
+ */
+export async function handOver(
+  provider: WalletProvider,
+  client: IssuerPublicClient,
+  step: { nominate: Address } | "accept",
+) {
+  const account = await walletAccount(provider);
+  const { owner, pending } = await ownership(client);
+  if (step === "accept") {
+    if (account !== pending) throw new Error("目前連接的不是被指定接手的錢包。");
+  } else {
+    if (account !== owner) throw new Error(`請改連接目前有權限的錢包：${shortAddress(owner)}`);
+    if (step.nominate === owner) throw new Error("這個錢包已經有發行權限。");
+  }
+  const data =
+    step === "accept"
+      ? encodeFunctionData({ abi: issuerAbi, functionName: "acceptOwnership" })
+      : encodeFunctionData({
+          abi: issuerAbi,
+          functionName: "transferOwnership",
+          args: [step.nominate],
+        });
+  await client.call({ account, to: ISSUER_CONTRACT, data });
+  return send(provider, account, ISSUER_CONTRACT, data);
 }

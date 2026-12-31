@@ -6,7 +6,11 @@ import {
 } from "../lib/magic-wallet";
 import { addPasskey, loginWithPasskey } from "../lib/admin-passkey";
 import { getAppConfig } from "../lib/live-api";
-import IssuerWalletPanel from "./IssuerWalletPanel";
+import { issuedOnChain, issuerPublicClient, loadJournal, ownership } from "../lib/issuer-wallet";
+import ChangeSigner from "./ChangeSigner";
+import ClaimShare from "./ClaimShare";
+import EventGrid, { eventState } from "./EventGrid";
+import IssuePanel from "./IssuePanel";
 import PasskeyPanel from "./PasskeyPanel";
 import { DEFAULT_MAX_SUPPLY, issuancePlan } from "../lib/issuer-issuance";
 
@@ -80,7 +84,14 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   const [recovery, setRecovery] = useState("");
   const [session, setSession] = useState<AdminSession | null>(null);
   const [events, setEvents] = useState<ManagedEvent[]>([]);
-  const [selectedSlug, setSelectedSlug] = useState("");
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  const [onChain, setOnChain] = useState<ReadonlySet<string>>(new Set());
+  const [issuing, setIssuing] = useState(false);
+  const [signer, setSigner] = useState<{ owner: string; pending: string | null }>({
+    owner: "",
+    pending: null,
+  });
+  const [claimUrl, setClaimUrl] = useState("");
   const [event, setEvent] = useState<ManagedEvent | null>(null);
   const [artwork, setArtwork] = useState<ArtworkInput | null>(null);
   const [preview, setPreview] = useState("");
@@ -93,10 +104,43 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   } | null>(null);
   const [savedResult, setSavedResult] = useState<SavedResult | null>(null);
 
-  const statusLabel = useMemo(() => {
-    if (!event) return "";
-    return event.status === "published" ? "已發行" : event.status === "closed" ? "已關閉" : "草稿";
-  }, [event]);
+  const { issuable, pending } = useMemo(() => {
+    const drafts = events.filter(isIssuable);
+    const waiting = drafts.filter(
+      (item) => onChain.has(item.slug) || loadJournal(localStorage, issuancePlan(item)!),
+    );
+    return { issuable: drafts.filter((item) => !waiting.includes(item)), pending: waiting };
+    // `issuing` flips when wallet requests start and end, which is when journals change.
+  }, [events, issuing, onChain]);
+  const toIssue = useMemo(
+    () => issuable.filter((item) => !excluded.has(item.slug)),
+    [issuable, excluded],
+  );
+
+  // The open event lives in the URL, so the browser's back button returns to the list.
+  useEffect(() => {
+    if (!session || createMode) return;
+    void loadSigner();
+    const open = () =>
+      void chooseEvent(new URLSearchParams(window.location.hash.slice(1)).get("event") ?? "");
+    open();
+    window.addEventListener("hashchange", open);
+    return () => window.removeEventListener("hashchange", open);
+  }, [session?.email]);
+
+  async function loadSigner() {
+    try {
+      const client = issuerPublicClient();
+      const [current, issued] = await Promise.all([
+        ownership(client),
+        issuedOnChain(client, events.filter(isIssuable)),
+      ]);
+      setSigner(current);
+      setOnChain(issued);
+    } catch {
+      // Informational only; issuing reads the owner again and reports its own errors.
+    }
+  }
 
   useEffect(() => {
     void (async () => {
@@ -160,7 +204,6 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       setSession(next);
       setEmail(next.email);
       await loadList(next);
-      setMessage({ text: "登入成功，請選擇要管理的活動。", error: false });
     });
   }
 
@@ -202,7 +245,6 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       setSession(null);
       setGasReport(null);
       setEvents([]);
-      setSelectedSlug("");
       setEvent(null);
       setSavedResult(null);
       setMessage(blankMessage);
@@ -212,13 +254,14 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   async function chooseEvent(slug: string) {
     const epoch = ++selectionEpoch.current;
     setEvent(null);
+    setClaimUrl("");
     setSavedResult(null);
-    setSelectedSlug(slug);
-    if (!slug || !session) {
-      setEvent(null);
-      return;
-    }
-    await run(async () => {
+    setArtwork(null);
+    setPreview("");
+    setMessage(blankMessage);
+    if (!slug || !session) return;
+    window.scrollTo({ top: 0 });
+    try {
       const active = await freshSession(session);
       const response = await adminRequest<{ event: ManagedEvent }>(
         `/api/admin/issuer/events/${encodeURIComponent(slug)}`,
@@ -227,9 +270,13 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       if (selectionEpoch.current !== epoch) return;
       setEvent(response.event);
       setPreview(response.event.imageUrl);
-      setArtwork(null);
-      setMessage({ text: `已載入「${response.event.title}」。`, error: false });
-    });
+      if (response.event.status === "draft" || response.event.claimMode !== "shared") return;
+      // Events issued outside this admin have no stored claim link; show the page without one.
+      const issued = await synchronizeIssuance(slug).catch(() => null);
+      if (issued && selectionEpoch.current === epoch) setClaimUrl(issued.claimUrl);
+    } catch (error) {
+      if (selectionEpoch.current === epoch) setMessage({ text: readable(error), error: true });
+    }
   }
 
   async function synchronizeSupply(slug: string) {
@@ -246,7 +293,12 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
         ? { ...current, maxSupply: result.event.maxSupply, updatedAt: result.event.updatedAt }
         : current,
     );
-    return { maxSupply: result.maxSupply, added: result.added };
+    setMessage({
+      text: result.added
+        ? `份數上限已更新為 ${result.maxSupply} 份，領取連結不變。`
+        : `份數上限已是最新（${result.maxSupply} 份）。`,
+      error: false,
+    });
   }
 
   async function synchronizeIssuance(slug: string, transactionHash?: string) {
@@ -346,12 +398,7 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   }
 
   function returnToList() {
-    setSavedResult(null);
-    setSelectedSlug("");
-    setEvent(null);
-    setArtwork(null);
-    setPreview("");
-    setMessage({ text: "修改已完成，請選擇下一個要管理的活動。", error: false });
+    window.location.hash = "";
   }
 
   async function transition(status: "published" | "closed") {
@@ -642,77 +689,81 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
     );
   }
 
+  const detail = Boolean(event) || Boolean(savedResult);
   return (
-    <div className="grid gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
-      <aside className="soft-card h-fit rounded-[2rem] p-6 lg:sticky lg:top-28">
-        <p className="text-xs font-black tracking-[.18em] text-purple">管理者</p>
-        <p className="mt-2 truncate whitespace-nowrap font-bold" title={session.email}>
-          {session.email}
-        </p>
-        <button
-          className="btn-primary mt-5 w-full justify-center"
-          disabled={busy}
-          onClick={() => void showGasReport()}
-        >
-          Gas 餘額與使用報表
-        </button>
-        <label className="mt-7 block text-sm font-black" htmlFor="issuer-event-select">
-          正式活動
-        </label>
-        <select
-          id="issuer-event-select"
-          className="mt-2 w-full rounded-2xl border-2 border-purple/20 bg-white px-3 py-3"
-          value={selectedSlug}
-          disabled={busy}
-          onChange={(input) => void chooseEvent(input.target.value)}
-        >
-          <option value="">選擇活動</option>
-          {events.map((item) => (
-            <option key={item.slug} value={item.slug}>
-              {item.title} · {statusText(item.status)}
-            </option>
-          ))}
-        </select>
-        <a
-          className="mt-5 block rounded-2xl border-2 border-purple/25 px-4 py-3 text-center text-sm font-black text-purple"
-          href="/issuer/"
-        >
-          建立新活動設定
-        </a>
-        <PasskeyPanel
-          request={async (path, init) => adminRequest(path, await freshSession(session), init)}
-        />
-        <button
-          className="mt-4 w-full text-sm font-bold text-ink/45 underline underline-offset-4"
-          onClick={() => void signOut()}
-        >
-          登出
-        </button>
-      </aside>
-
-      <section>
+    <div>
+      {/* Hidden rather than removed, so an open wallet connection survives looking at an event. */}
+      <div className={detail ? "hidden" : ""}>
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <h1 className="text-4xl font-black">活動</h1>
+          <div className="flex flex-wrap gap-3">
+            <button className="btn-secondary" disabled={busy} onClick={() => void showGasReport()}>
+              Gas 報表
+            </button>
+            <a className="btn-primary" href="/issuer/">
+              新增活動
+            </a>
+          </div>
+        </div>
         {gasReport && (
-          <div className="soft-card mb-6 rounded-[2rem] p-6" aria-live="polite">
-            <h2 className="text-xl font-black">Gas 餘額與使用報表</h2>
-            {gasReport.warning && <p className="mt-3 font-bold text-purple">{gasReport.warning}</p>}
+          <div className="soft-card mb-8 rounded-[2rem] p-6" aria-live="polite">
+            <div className="flex items-start justify-between gap-4">
+              <h2 className="text-xl font-black">Gas 餘額與使用報表</h2>
+              <button className="text-sm font-bold underline" onClick={() => setGasReport(null)}>
+                收起
+              </button>
+            </div>
+            {gasReport.warning && <p className="mt-3 font-bold text-leaf">{gasReport.warning}</p>}
             <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-7">
               {gasReport.summary}
             </p>
             {gasReport.csv && (
-              <button className="btn-primary mt-4" onClick={downloadGasReport}>
+              <button className="btn-secondary mt-4" onClick={downloadGasReport}>
                 下載活動與日期明細 CSV
               </button>
             )}
           </div>
         )}
-        <div className={event && !savedResult ? "mb-6" : "hidden"}>
-          <IssuerWalletPanel
-            event={savedResult ? null : event}
-            status={event?.status ?? ""}
-            onSynchronize={synchronizeIssuance}
-            onSynchronizeSupply={synchronizeSupply}
+        <IssuePanel
+          events={toIssue}
+          pending={pending}
+          owner={signer.owner}
+          onSynchronize={synchronizeIssuance}
+          onBusy={setIssuing}
+        />
+        <EventGrid
+          events={events}
+          issuable={new Set(issuable.map((item) => item.slug))}
+          excluded={excluded}
+          disabled={issuing}
+          onToggle={(slug) =>
+            setExcluded((current) => {
+              const next = new Set(current);
+              if (!next.delete(slug)) next.add(slug);
+              return next;
+            })
+          }
+        />
+        <div className="mt-12 space-y-5 border-t border-ink/10 pt-6">
+          <ChangeSigner owner={signer.owner} pendingOwner={signer.pending} onChanged={loadSigner} />
+          <PasskeyPanel
+            request={async (path, init) => adminRequest(path, await freshSession(session), init)}
           />
+          <p className="text-sm text-ink/65">
+            {session.email}
+            <button className="ml-3 font-bold underline" onClick={() => void signOut()}>
+              登出
+            </button>
+          </p>
         </div>
+      </div>
+
+      <section>
+        {detail && (
+          <a href="#" className="mb-6 inline-block font-bold text-leaf underline">
+            ← 所有活動
+          </a>
+        )}
         {savedResult ? (
           <div
             className="soft-card rounded-[2rem] px-7 py-12 text-center sm:px-14 sm:py-16"
@@ -738,186 +789,200 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
               完成
             </button>
           </div>
-        ) : !event ? (
-          <div className="soft-card rounded-[2rem] p-9 text-center sm:p-14">
-            <p className="text-5xl">✦</p>
-            <h2 className="mt-5 font-display text-3xl font-black">選擇一個活動開始管理</h2>
-            <p className="mt-3 text-ink/55">
-              修改與狀態變更都會留下版本紀錄；鏈上 Token 不會被更換。
-            </p>
-          </div>
         ) : (
-          <div className="space-y-6">
-            <div className="soft-card rounded-[2rem] p-6 sm:p-9">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <span className="eyebrow">管理活動</span>
-                  <h1 className="mt-5 font-display text-4xl font-black">{event.title}</h1>
-                  <p className="mt-2 text-sm text-ink/45">
-                    {event.slug} · Token #{event.tokenId || "尚未建立"}
-                  </p>
+          event && (
+            <div className="space-y-6">
+              <div className="soft-card rounded-[2rem] p-6 sm:p-9">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h1 className="text-3xl font-black sm:text-4xl">{event.title}</h1>
+                    <p className="mt-2 text-sm text-ink/45">
+                      {event.slug} · Token #{event.tokenId || "尚未建立"}
+                    </p>
+                  </div>
+                  <span
+                    className={`whitespace-nowrap rounded-full px-4 py-2 text-sm font-black ${eventState(event).tone}`}
+                  >
+                    {eventState(event).label}
+                  </span>
                 </div>
-                <span className="whitespace-nowrap rounded-full bg-mint px-4 py-2 text-sm font-black">
-                  {statusLabel}
-                </span>
+                {claimUrl && <ClaimShare slug={event.slug} claimUrl={claimUrl} />}
+                {event.status === "draft" && (
+                  <p className="mt-4 text-ink/65">
+                    {isIssuable(event)
+                      ? "回到「所有活動」，就能和其他草稿一起簽名發行。"
+                      : "這個活動還沒有分配 Token 編號，暫時不能發行。"}
+                  </p>
+                )}
               </div>
-            </div>
 
-            <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
-              <form
-                className="soft-card rounded-[2rem] p-6 sm:p-9"
-                onSubmit={(submit) => {
-                  submit.preventDefault();
-                  void save();
-                }}
-              >
-                <Field label="活動名稱">
-                  <input value={event.title} onChange={(i) => patch("title", i.target.value)} />
-                </Field>
-                <Field label="發行單位">
-                  <input value={event.issuer} onChange={(i) => patch("issuer", i.target.value)} />
-                </Field>
-                <Field label="紀念說明">
-                  <textarea
-                    rows={5}
-                    value={event.description}
-                    onChange={(i) => patch("description", i.target.value)}
-                  />
-                </Field>
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <Field label="活動開始">
-                    <input
-                      type="datetime-local"
-                      value={dateTimeLocal(event.startsAt)}
-                      onChange={(i) => patch("startsAt", new Date(i.target.value).toISOString())}
+              <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+                <form
+                  className="soft-card rounded-[2rem] p-6 sm:p-9"
+                  onSubmit={(submit) => {
+                    submit.preventDefault();
+                    void save();
+                  }}
+                >
+                  <Field label="活動名稱">
+                    <input value={event.title} onChange={(i) => patch("title", i.target.value)} />
+                  </Field>
+                  <Field label="發行單位">
+                    <input value={event.issuer} onChange={(i) => patch("issuer", i.target.value)} />
+                  </Field>
+                  <Field label="紀念說明">
+                    <textarea
+                      rows={5}
+                      value={event.description}
+                      onChange={(i) => patch("description", i.target.value)}
                     />
                   </Field>
-                  <Field label="開放領取">
+                  <div className="grid gap-5 sm:grid-cols-2">
+                    <Field label="活動開始">
+                      <input
+                        type="datetime-local"
+                        value={dateTimeLocal(event.startsAt)}
+                        onChange={(i) => patch("startsAt", new Date(i.target.value).toISOString())}
+                      />
+                    </Field>
+                    <Field label="開放領取">
+                      <input
+                        type="datetime-local"
+                        value={dateTimeLocal(event.claimOpensAt)}
+                        onChange={(i) =>
+                          patch("claimOpensAt", new Date(i.target.value).toISOString())
+                        }
+                      />
+                    </Field>
+                  </div>
+                  <Field label="結束領取">
                     <input
                       type="datetime-local"
-                      value={dateTimeLocal(event.claimOpensAt)}
+                      value={dateTimeLocal(event.claimClosesAt)}
                       onChange={(i) =>
-                        patch("claimOpensAt", new Date(i.target.value).toISOString())
+                        patch("claimClosesAt", new Date(i.target.value).toISOString())
                       }
                     />
                   </Field>
-                </div>
-                <Field label="結束領取">
-                  <input
-                    type="datetime-local"
-                    value={dateTimeLocal(event.claimClosesAt)}
-                    onChange={(i) => patch("claimClosesAt", new Date(i.target.value).toISOString())}
-                  />
-                </Field>
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <Field label="活動形式">
+                  <div className="grid gap-5 sm:grid-cols-2">
+                    <Field label="活動形式">
+                      <input
+                        value={event.eventType}
+                        onChange={(i) => patch("eventType", i.target.value)}
+                      />
+                    </Field>
+                    <Field label="地點">
+                      <input
+                        value={event.location}
+                        onChange={(i) => patch("location", i.target.value)}
+                      />
+                    </Field>
+                  </div>
+                  <Field label="合作單位">
                     <input
-                      value={event.eventType}
-                      onChange={(i) => patch("eventType", i.target.value)}
+                      value={event.collaborators.join("、")}
+                      onChange={(i) =>
+                        patch(
+                          "collaborators",
+                          i.target.value
+                            .split(/[、,，]/)
+                            .map((part) => part.trim())
+                            .filter(Boolean),
+                        )
+                      }
                     />
                   </Field>
-                  <Field label="地點">
+                  <Field label="活動網址">
                     <input
-                      value={event.location}
-                      onChange={(i) => patch("location", i.target.value)}
+                      type="url"
+                      value={event.eventUrl || ""}
+                      onChange={(i) => patch("eventUrl", i.target.value || null)}
+                      placeholder="https://"
                     />
                   </Field>
-                </div>
-                <Field label="合作單位">
-                  <input
-                    value={event.collaborators.join("、")}
-                    onChange={(i) =>
-                      patch(
-                        "collaborators",
-                        i.target.value
-                          .split(/[、,，]/)
-                          .map((part) => part.trim())
-                          .filter(Boolean),
-                      )
-                    }
-                  />
-                </Field>
-                <Field label="活動網址">
-                  <input
-                    type="url"
-                    value={event.eventUrl || ""}
-                    onChange={(i) => patch("eventUrl", i.target.value || null)}
-                    placeholder="https://"
-                  />
-                </Field>
-                <Field label="更換 Artwork">
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={(i) => void pickArtwork(i.target.files?.[0])}
-                  />
-                  <small>不更換可留白；支援 PNG、JPEG、WebP、GIF，最大 3 MiB。</small>
-                </Field>
-                <button
-                  className="btn-primary mt-8 w-full justify-center"
-                  disabled={busy}
-                  type="submit"
-                >
-                  {busy ? "正在儲存…" : "儲存修改並更新正式資料"}
-                </button>
-              </form>
+                  <Field label="更換 Artwork">
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={(i) => void pickArtwork(i.target.files?.[0])}
+                    />
+                    <small>不更換可留白；支援 PNG、JPEG、WebP、GIF，最大 3 MiB。</small>
+                  </Field>
+                  <button
+                    className="btn-primary mt-8 w-full justify-center"
+                    disabled={busy}
+                    type="submit"
+                  >
+                    {busy ? "正在儲存…" : "儲存修改並更新正式資料"}
+                  </button>
+                </form>
 
-              <aside className="space-y-6">
-                <div className="soft-card rounded-[2rem] p-6 text-center">
-                  <img
-                    className="mx-auto aspect-square w-full rounded-full border-4 border-purple/20 object-cover"
-                    src={preview || event.imageUrl}
-                    alt="Artwork 預覽"
-                  />
-                  <h2 className="mt-5 font-display text-2xl font-black">{event.title}</h2>
-                  <p className="mt-2 text-sm text-ink/50">{event.issuer}</p>
-                </div>
-                <div className="soft-card rounded-[2rem] p-6">
-                  <p className="text-sm font-black">不可變的鏈上欄位</p>
-                  <dl className="mt-4 min-w-0 space-y-3 text-sm text-ink/58">
-                    <div>
-                      <dt className="font-bold text-ink">網路</dt>
-                      <dd>Base · {event.chainId}</dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="font-bold text-ink">合約</dt>
-                      <dd
-                        className="truncate whitespace-nowrap font-mono text-xs"
-                        title={event.contractAddress || "尚未建立"}
+                <aside className="space-y-6">
+                  <div className="soft-card rounded-[2rem] p-6 text-center">
+                    <img
+                      className="mx-auto aspect-square w-full rounded-full border-4 border-purple/20 object-cover"
+                      src={preview || event.imageUrl}
+                      alt="Artwork 預覽"
+                    />
+                    <h2 className="mt-5 font-display text-2xl font-black">{event.title}</h2>
+                    <p className="mt-2 text-sm text-ink/50">{event.issuer}</p>
+                  </div>
+                  <div className="soft-card rounded-[2rem] p-6">
+                    <p className="text-sm font-black">不可變的鏈上欄位</p>
+                    <dl className="mt-4 min-w-0 space-y-3 text-sm text-ink/58">
+                      <div>
+                        <dt className="font-bold text-ink">網路</dt>
+                        <dd>Base · {event.chainId}</dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="font-bold text-ink">合約</dt>
+                        <dd
+                          className="truncate whitespace-nowrap font-mono text-xs"
+                          title={event.contractAddress || "尚未建立"}
+                        >
+                          {event.contractAddress || "尚未建立"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-bold text-ink">Token</dt>
+                        <dd>
+                          #{event.tokenId || "—"} · {event.maxSupply} 份
+                        </dd>
+                      </div>
+                    </dl>
+                    <ReleaseStages event={event} />
+                    {claimUrl && (
+                      <button
+                        className="mt-6 text-sm font-bold underline disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => void run(() => synchronizeSupply(event.slug))}
                       >
-                        {event.contractAddress || "尚未建立"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-bold text-ink">Token</dt>
-                      <dd>
-                        #{event.tokenId || "—"} · {event.maxSupply} 份
-                      </dd>
-                    </div>
-                  </dl>
-                  <ReleaseStages event={event} />
-                  {event.status === "published" && (
-                    <button
-                      className="mt-6 w-full rounded-2xl border-2 border-pink-400 bg-pink-50 px-4 py-3 font-black text-pink-800"
-                      disabled={busy}
-                      onClick={() => void transition("closed")}
-                    >
-                      關閉並停止領取
-                    </button>
-                  )}
-                  {event.status === "closed" && isOnChain(event) && (
-                    <button
-                      className="mt-6 w-full rounded-2xl border-2 border-leaf bg-mint px-4 py-3 font-black"
-                      disabled={busy}
-                      onClick={() => void transition("published")}
-                    >
-                      重新開放領取
-                    </button>
-                  )}
-                </div>
-              </aside>
+                        同步鏈上份數上限
+                      </button>
+                    )}
+                    {event.status === "published" && (
+                      <button
+                        className="mt-6 w-full rounded-2xl border-2 border-pink-400 bg-pink-50 px-4 py-3 font-black text-pink-800"
+                        disabled={busy}
+                        onClick={() => void transition("closed")}
+                      >
+                        關閉並停止領取
+                      </button>
+                    )}
+                    {event.status === "closed" && isOnChain(event) && (
+                      <button
+                        className="mt-6 w-full rounded-2xl border-2 border-leaf bg-mint px-4 py-3 font-black"
+                        disabled={busy}
+                        onClick={() => void transition("published")}
+                      >
+                        重新開放領取
+                      </button>
+                    )}
+                  </div>
+                </aside>
+              </div>
             </div>
-          </div>
+          )
         )}
         {message.text && (
           <p
@@ -929,6 +994,15 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       </section>
     </div>
   );
+}
+
+function isIssuable(event: ManagedEvent): boolean {
+  if (event.status !== "draft" || event.claimMode !== "shared") return false;
+  try {
+    return issuancePlan(event) !== null;
+  } catch {
+    return false;
+  }
 }
 
 function isOnChain(event: Pick<ManagedEvent, "contractAddress" | "tokenId">): boolean {
@@ -943,20 +1017,14 @@ function isOnChain(event: Pick<ManagedEvent, "contractAddress" | "tokenId">): bo
 function ReleaseStages({ event }: { event: ManagedEvent }) {
   const onChain = isOnChain(event);
   const live = event.status === "published" && onChain;
-  let issuable = false;
-  try {
-    issuable = issuancePlan(event) !== null;
-  } catch {
-    issuable = false;
-  }
   const stages = [
     { label: "建立草稿", detail: "活動資料與圖片已儲存", done: true },
     {
       label: "本人錢包鏈上發行",
       detail: onChain
         ? `Token #${event.tokenId} 已建立`
-        : issuable
-          ? "在上方「本人錢包發行」面板簽名"
+        : isIssuable(event)
+          ? "在「所有活動」頁簽名"
           : "此活動尚未指派發行 Token，需先由維護者設定",
       done: onChain,
     },
@@ -1064,12 +1132,6 @@ function dateTimeLocal(value: string): string {
   const date = new Date(value);
   const offset = date.getTimezoneOffset() * 60_000;
   return new Date(date.getTime() - offset).toISOString().slice(0, 16);
-}
-
-function statusText(status: ManagedEvent["status"]): string {
-  if (status === "published") return "已發行";
-  if (status === "closed") return "已關閉";
-  return "草稿";
 }
 
 function readDataUrl(file: File): Promise<string> {

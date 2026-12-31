@@ -15,6 +15,8 @@ execFileSync(
     "src/worker/issuer-issuance.ts",
     "frontend-astro/src/lib/issuer-issuance.ts",
     "migrations/live/0014_issuer_issuances.sql",
+    "migrations/live/0015_shared_issuance_transaction.sql",
+    "frontend-astro/src/lib/issuer-batch-implementation.ts",
     "workers/admin-gateway/index.ts",
     "wrangler.admin.jsonc",
     "wrangler.pilot.jsonc",

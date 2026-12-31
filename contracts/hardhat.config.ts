@@ -11,8 +11,16 @@ export default defineConfig({
   },
   solidity: {
     profiles: {
+      // Same settings as production: tests exercise the bytecode that gets deployed, and the
+      // unoptimized V5 exceeds the 24 KB contract size limit.
       default: {
         version: "0.8.28",
+        settings: {
+          optimizer: {
+            enabled: true,
+            runs: 200,
+          },
+        },
       },
       production: {
         version: "0.8.28",

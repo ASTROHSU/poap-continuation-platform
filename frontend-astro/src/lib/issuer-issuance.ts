@@ -1,6 +1,7 @@
 // Shared owner-issuance protocol used by both the browser and the Worker.
 import {
   decodeEventLog,
+  decodeFunctionData,
   encodeFunctionData,
   parseAbi,
   type Hash,
@@ -20,12 +21,25 @@ export interface IssuanceReceiptClient {
 }
 
 export const ISSUER_CONTRACT = "0x9375b610859b1a5feea3c7c7c45fc20712f506cb" as const;
-export const ISSUER_OWNER = "0xb3492740f78c046b5bd6c6d4c188623bcecc36ac" as const;
 export const ISSUER_CHAIN = 8453;
+/** Contract version that added `createEvents`. */
+export const BATCH_VERSION = 5n;
+/**
+ * Where AssociationBadgesUpgradeableV5 lands when its creation code goes through the standard
+ * CREATE2 factory with a zero salt. The address commits to that exact code, so anything
+ * deployed here is the reviewed implementation no matter who deployed it.
+ */
+export const BATCH_IMPLEMENTATION = "0x69a7866859d1224b3b772047f8a4333d3b9f082c" as const;
 export const issuerAbi = parseAbi([
   "function owner() view returns (address)",
   "function eventConfig(uint256 tokenId) view returns (uint128 maxSupply, bool active, string metadataUri)",
+  "function pendingOwner() view returns (address)",
+  "function implementationVersion() view returns (uint64)",
+  "function transferOwnership(address newOwner)",
+  "function acceptOwnership()",
+  "function upgradeToAndCall(address newImplementation, bytes data) payable",
   "function createEvent(uint256 tokenId, uint128 maxSupply, string metadataUri)",
+  "function createEvents(uint256[] tokenIds, uint128[] maxSupplies, string[] metadataUris)",
   "event EventConfigured(uint256 indexed tokenId, uint256 maxSupply, string metadataUri)",
   "function increaseMaxSupply(uint256[] tokenIds, uint128 newMaxSupply)",
   "error EventDoesNotExist(uint256 tokenId)",
@@ -90,6 +104,51 @@ export function issuancePlan(event: IssuanceEvent) {
 }
 
 export type IssuancePlan = NonNullable<ReturnType<typeof issuancePlan>>;
+
+/** Calldata for the owner's single transaction: one event, a batch, or upgrade + batch. */
+export function issuanceCalldata(plans: IssuancePlan[], upgrade = false): Hex {
+  const [first] = plans;
+  if (!first) throw new Error("沒有可以發行的活動。");
+  if (plans.length === 1 && !upgrade) return first.data;
+  const batch = encodeFunctionData({
+    abi: issuerAbi,
+    functionName: "createEvents",
+    args: [
+      plans.map((plan) => BigInt(plan.tokenId)),
+      plans.map((plan) => BigInt(plan.maxSupply)),
+      plans.map((plan) => plan.metadataUri),
+    ],
+  });
+  return upgrade
+    ? encodeFunctionData({
+        abi: issuerAbi,
+        functionName: "upgradeToAndCall",
+        args: [BATCH_IMPLEMENTATION, batch],
+      })
+    : batch;
+}
+
+/** Whether this calldata is one of the shapes above and creates exactly this event. */
+function createsEvent(input: Hex, plan: IssuancePlan): boolean {
+  try {
+    let call = decodeFunctionData({ abi: issuerAbi, data: input });
+    if (call.functionName === "upgradeToAndCall") {
+      if (call.args[0].toLowerCase() !== BATCH_IMPLEMENTATION) return false;
+      call = decodeFunctionData({ abi: issuerAbi, data: call.args[1] });
+    }
+    if (call.functionName === "createEvent") return input.toLowerCase() === plan.data.toLowerCase();
+    if (call.functionName !== "createEvents") return false;
+    const [tokens, supplies, uris] = call.args;
+    const index = tokens.indexOf(BigInt(plan.tokenId));
+    return supplies[index] === BigInt(plan.maxSupply) && uris[index] === plan.metadataUri;
+  } catch {
+    return false;
+  }
+}
+
+// The contract only creates events for its owner, so a successful transaction with a matching
+// EventConfigured log is itself the proof of ownership. The owner is never pinned here because
+// it can move to another wallet between issuing and synchronizing.
 export async function verifyIssuanceReceipt(
   client: IssuanceReceiptClient,
   plan: IssuancePlan,
@@ -104,13 +163,11 @@ export async function verifyIssuanceReceipt(
   if (receipt.status !== "success") throw new Error("交易已失敗，尚未發行；請保留交易連結供查核。");
   if (
     receipt.to?.toLowerCase() !== ISSUER_CONTRACT ||
-    receipt.from.toLowerCase() !== ISSUER_OWNER ||
     tx.to?.toLowerCase() !== ISSUER_CONTRACT ||
-    tx.from.toLowerCase() !== ISSUER_OWNER ||
-    tx.input.toLowerCase() !== plan.data.toLowerCase() ||
+    !createsEvent(tx.input, plan) ||
     tx.value !== 0n
   ) {
-    throw new Error("交易的發送者、合約或完整參數不符，不能認定發行完成。");
+    throw new Error("交易的合約或完整參數不符，不能認定發行完成。");
   }
   const matched = receipt.logs.some((log) => {
     if (log.address.toLowerCase() !== ISSUER_CONTRACT) return false;
