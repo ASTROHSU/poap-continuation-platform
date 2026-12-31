@@ -110,6 +110,19 @@ import {
   recoverIssuerIssuances,
 } from "./issuer-issuance";
 import { requireAccessAdmin } from "./access-auth";
+import {
+  listPasskeys,
+  passkeyLogin,
+  passkeyLoginOptions,
+  passkeyLogout,
+  passkeyOnly,
+  passkeyRegistrationOptions,
+  prunePasskeyArtifacts,
+  readPasskeySession,
+  redeemPasskeyRecovery,
+  registerPasskey,
+  removePasskey,
+} from "./admin-passkey";
 import { runGasMonitor, gasCaption, gasCsv } from "./gas-monitor";
 import {
   mirrorArchiveMediaBatch,
@@ -393,10 +406,15 @@ app.post("/api/live/magic/session", async (context) => {
 });
 
 app.use("/api/admin/issuer/*", async (context, next) => {
-  const accessIdentity = await requireAccessAdmin(context.env, context.req.raw);
+  // The edge sets cf-connecting-ip on direct requests; the gateway passes its caller's IP along.
+  const subject = passkeyOnly(context.env)
+    ? context.req.header("cf-connecting-ip") ||
+      context.req.header("x-titsia-client-ip") ||
+      "unknown"
+    : (await requireAccessAdmin(context.env, context.req.raw)).subject;
   const limited = await enforceRateLimitKey(
     context.env.OWNER_RATE_LIMITER,
-    `issuer-admin:${accessIdentity.subject}`,
+    `issuer-admin:${subject}`,
   );
   if (limited) return limited;
   await next();
@@ -418,6 +436,66 @@ app.post("/api/admin/issuer/session", async (context) => {
     200,
     { "Cache-Control": "private, no-store" },
   );
+});
+
+const adminHeaders = { "Cache-Control": "private, no-store" };
+
+// Deliberately answers signed-out visitors: the login screen needs to know which methods exist.
+app.get("/api/admin/issuer/session", async (context) => {
+  const session = await readPasskeySession(context.env, context.req.raw);
+  return context.json(
+    { email: session?.email ?? null, passkeyOnly: passkeyOnly(context.env) },
+    200,
+    adminHeaders,
+  );
+});
+
+app.delete("/api/admin/issuer/session", async (context) => {
+  assertSameOrigin(context.req.raw);
+  return context.json({ ok: true }, 200, {
+    ...adminHeaders,
+    "Set-Cookie": await passkeyLogout(context.env, context.req.raw),
+  });
+});
+
+app.post("/api/admin/issuer/passkey-login/options", async (context) => {
+  assertSameOrigin(context.req.raw);
+  return context.json(await passkeyLoginOptions(context.env), 200, adminHeaders);
+});
+
+app.post("/api/admin/issuer/passkey-login", async (context) => {
+  assertSameOrigin(context.req.raw);
+  const body = await parseJsonObject(context.req.raw, "Passkey login");
+  const { email, cookie } = await passkeyLogin(context.env, body);
+  return context.json({ email }, 200, { ...adminHeaders, "Set-Cookie": cookie });
+});
+
+app.get("/api/admin/issuer/passkeys", async (context) => {
+  await requireIssuerAdmin(context.env, context.req.raw);
+  return context.json({ items: await listPasskeys(context.env) }, 200, adminHeaders);
+});
+
+app.post("/api/admin/issuer/passkeys/options", async (context) => {
+  assertSameOrigin(context.req.raw);
+  const body = await parseJsonObject(context.req.raw, "Passkey registration");
+  const email = body.recovery
+    ? await redeemPasskeyRecovery(context.env, body.recovery)
+    : (await requireIssuerAdmin(context.env, context.req.raw)).email;
+  return context.json(await passkeyRegistrationOptions(context.env, email), 200, adminHeaders);
+});
+
+app.post("/api/admin/issuer/passkeys", async (context) => {
+  assertSameOrigin(context.req.raw);
+  const body = await parseJsonObject(context.req.raw, "Passkey registration");
+  await registerPasskey(context.env, body);
+  return context.json({ ok: true }, 201, adminHeaders);
+});
+
+app.delete("/api/admin/issuer/passkeys/:id", async (context) => {
+  assertSameOrigin(context.req.raw);
+  await requireIssuerAdmin(context.env, context.req.raw);
+  await removePasskey(context.env, context.req.param("id"));
+  return context.json({ ok: true }, 200, adminHeaders);
 });
 
 app.get("/api/admin/issuer/gas", async (context) => {
@@ -3117,7 +3195,10 @@ export default {
       issuerIssuances,
     ] = await Promise.all([
       runLiveChainIndexer(env),
-      pruneExpiredEmailAuthArtifacts(env.LIVE_DB),
+      pruneExpiredEmailAuthArtifacts(env.LIVE_DB).then(async (result) => {
+        await prunePasskeyArtifacts(env.LIVE_DB);
+        return result;
+      }),
       runScheduledArchiveMediaMirror(env),
       recoverMintRelays(env),
       runGasMonitor(env).catch(() => {

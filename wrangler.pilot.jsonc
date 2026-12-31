@@ -118,6 +118,7 @@
     "MAGIC_PUBLISHABLE_API_KEY": "pk_live_0A6AD86500ED1660",
     "HOLDINGS_MEDIA_COLLECTIONS_SNAPSHOT_ID": "collections-2026-07-22-v1",
     "HOLDINGS_MEDIA_RELEASE_ID": "compass-holdings-2026-07-28-v1-artwork-full",
+    "ISSUER_ADMIN_AUTH_MODE": "passkey",
     "ISSUER_ADMIN_AUDIT_ADDRESS": "0x336a3fb6ac5e50096644589254cd6c6f96aec97a",
     "ISSUER_ADMIN_ORIGIN": "https://admin.poap.blocktrend.today",
     "ISSUER_ADMIN_RP_ID": "admin.poap.blocktrend.today",

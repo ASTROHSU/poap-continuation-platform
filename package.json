@@ -78,14 +78,16 @@
     "test:watch": "vitest",
     "typecheck": "tsc -b",
     "test:gas": "vitest run test/gas-monitor.spec.ts test/mint-jobs.spec.ts",
-    "test:admin": "vitest run test/access-auth.spec.ts test/admin-gateway.spec.ts test/issuer-admin.spec.ts test/admin-release.spec.ts test/issuer-issuance.spec.ts",
+    "test:admin": "vitest run test/access-auth.spec.ts test/admin-gateway.spec.ts test/issuer-admin.spec.ts test/admin-release.spec.ts test/issuer-issuance.spec.ts test/admin-passkey.spec.ts",
     "predeploy:pilot": "node tools/launch-readiness/verify-release-source.mjs",
+    "admin:recovery": "node tools/admin-passkey/recovery-link.mjs",
     "deploy:admin": "node tools/launch-readiness/verify-release-source.mjs && npm run test:admin && wrangler deploy --config wrangler.admin.jsonc",
     "deploy:frontend": "node tools/launch-readiness/verify-release-source.mjs && cd frontend-astro && vercel deploy --prod"
   },
   "dependencies": {
     "@magic-sdk/admin": "^2.8.2",
     "@noble/hashes": "1.8.0",
+    "@simplewebauthn/server": "^14.2.1",
     "fflate": "0.8.3",
     "hono": "^4.13.0",
     "jose": "^6.2.8",

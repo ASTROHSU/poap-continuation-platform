@@ -2,12 +2,14 @@ interface Env {
   ADMIN_BACKEND: Fetcher;
   ADMIN_GATEWAY_SECRET: string;
   FRONTEND_ORIGIN: string;
+  ISSUER_ADMIN_AUTH_MODE?: string;
 }
 
 const ADMIN_API_PREFIX = "/api/admin/issuer";
 const CONFIG_PATH = "/api/meta";
 const APP_CONFIG_PATH = "/api/app-config";
 const BACKEND_ORIGIN = "https://association-poap-pilot.mingnhsu.workers.dev";
+const SESSION_COOKIE = "__Host-titsia_admin";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export default {
@@ -37,7 +39,8 @@ export default {
 
     if (incoming.pathname.startsWith("/api/")) return new Response("Not found", { status: 404 });
 
-    if (!hasAccessAssertion(request)) {
+    // In passkey mode the page is only a login screen; every admin API checks the session itself.
+    if (env.ISSUER_ADMIN_AUTH_MODE !== "passkey" && !hasAccessAssertion(request)) {
       return json(
         { error: "Cloudflare Access authentication is required.", code: "access_required" },
         401,
@@ -65,6 +68,13 @@ async function proxyBackend(request: Request, backend: Fetcher, incoming: URL): 
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  const session = (request.headers.get("cookie") || "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
+  if (session) headers.set("cookie", session);
+  const clientIp = request.headers.get("cf-connecting-ip");
+  if (clientIp) headers.set("x-titsia-client-ip", clientIp);
   headers.set("origin", BACKEND_ORIGIN);
   const body = SAFE_METHODS.has(request.method.toUpperCase())
     ? undefined
