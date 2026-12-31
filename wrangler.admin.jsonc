@@ -14,6 +14,7 @@
   ],
   "vars": {
     "FRONTEND_ORIGIN": "https://poap.blocktrend.today",
+    "ISSUER_ADMIN_AUTH_MODE": "passkey",
   },
   "secrets": { "required": ["ADMIN_GATEWAY_SECRET"] },
   "services": [

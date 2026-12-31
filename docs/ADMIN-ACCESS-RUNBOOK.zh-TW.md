@@ -1,4 +1,7 @@
-# 底加活動管理：Cloudflare Access 保護
+# 底加活動管理：登入與保護
+
+> 2026-12-31 起正式後台只用 Passkey 登入，見文末「Passkey 登入」。以下 Cloudflare Access 與 Magic
+> 的設定是退回舊模式時的參考。
 
 正式活動管理入口為 `https://admin.poap.blocktrend.today`。它連到獨立 Worker `titsia-issuer-admin`，並由 Cloudflare Access 置於應用程式之前。公開收藏與領取服務仍使用 `https://poap.blocktrend.today`，兩者互不開放管理權限。管理 API 仍會驗證 Magic 管理者身分，因此即使其中一層憑證外洩，也不能單獨修改活動。
 
@@ -64,7 +67,7 @@ Magic Dashboard 也必須把 `https://admin.poap.blocktrend.today` 加入允許�
 先套用 `0013_live_event_draft_requests.sql`，再發布新版 Worker，最後發布包含 `/issuer/` 的前端。
 正式合約及 Token 未設定的新增草稿無法開放領取。
 
-## Passkey 登入（2026-12-31 復原）
+## Passkey 登入（2026-12-31 復原並切換）
 
 後台自己的 Passkey 登入在 2026-08-14 上線，之後的一次發布漏掉原始碼；資料表與已註冊的 Passkey 仍在正式
 `LIVE_DB`。`0012_issuer_admin_passkeys.sql` 必須沿用原檔名，正式環境才不會重複套用。

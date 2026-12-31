@@ -212,7 +212,7 @@ export default function IssuerWalletPanel({
                 ) {
                   clearTimeout(deadline);
                   setPairingQr(data);
-                  setMessage("請用手機 Rabby 的 WalletConnect 掃描 QR Code，並允許連線。");
+                  setMessage("請打開手機 Rabby 的「設定 → 掃碼連接」掃描 QR Code，並允許連線。");
                 }
               })
               .catch(() => {
@@ -493,7 +493,7 @@ export default function IssuerWalletPanel({
             <div className="mt-6 rounded-2xl border border-purple/25 p-5">
               <h3 className="font-bold">連接手機 Rabby</h3>
               <p className="mt-2 text-sm text-ink/65">
-                在這裡顯示 QR Code，再用手機 Rabby 的 WalletConnect 掃描並允許連線。
+                在這裡顯示 QR Code，再打開手機 Rabby 的「設定 → 掃碼連接」掃描並允許連線。
                 連線後，發行交易會送到手機讓你核對。
               </p>
               <button
