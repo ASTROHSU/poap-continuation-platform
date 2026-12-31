@@ -1,11 +1,15 @@
 import { defineWorkersConfig, readD1Migrations } from "@cloudflare/vitest-pool-workers/config";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 
 const liveMigrations = await readD1Migrations("migrations/live");
 const liveFixture = await readFile("fixtures/live.sql", "utf8");
 
 export default defineWorkersConfig({
+  resolve: { alias: { tslib: resolve("node_modules/tslib/tslib.es6.mjs") } },
   test: {
+    // Bundled as in production; its transitive tslib wrapper does not load in workerd unbundled.
+    deps: { optimizer: { ssr: { enabled: true, include: ["@simplewebauthn/server"] } } },
     include: ["test/live.spec.ts"],
     poolOptions: {
       workers: {

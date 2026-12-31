@@ -1,3 +1,4 @@
+import { passkeyOnly, readPasskeySession } from "./admin-passkey";
 import { verifyMagicIdentity } from "./magic-auth";
 import type { Bindings } from "./types";
 import { ApiError } from "./validation";
@@ -91,6 +92,11 @@ export async function requireIssuerAdmin(
   request: Request,
   explicit?: { didToken?: unknown; email?: unknown },
 ): Promise<IssuerAdminIdentity> {
+  const passkey = await readPasskeySession(env, request);
+  if (passkey) return passkey;
+  if (passkeyOnly(env)) {
+    throw new ApiError(401, "請先使用 Passkey 登入。", "issuer_admin_auth_required");
+  }
   const didToken =
     typeof explicit?.didToken === "string"
       ? explicit.didToken.trim()

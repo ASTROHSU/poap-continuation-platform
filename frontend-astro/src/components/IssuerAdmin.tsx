@@ -3,10 +3,11 @@ import {
   loginWithMagicEmail,
   logoutMagicEmailSession,
   resumeMagicEmailSession,
-  type MagicEmbeddedSession,
 } from "../lib/magic-wallet";
+import { addPasskey, loginWithPasskey } from "../lib/admin-passkey";
 import { getAppConfig } from "../lib/live-api";
 import IssuerWalletPanel from "./IssuerWalletPanel";
+import PasskeyPanel from "./PasskeyPanel";
 import { DEFAULT_MAX_SUPPLY, issuancePlan } from "../lib/issuer-issuance";
 
 type Status = "draft" | "published" | "closed";
@@ -45,6 +46,12 @@ interface SavedResult {
   revisionId: string;
 }
 
+// A passkey session lives in an HttpOnly cookie, so only the Magic fallback carries a token.
+interface AdminSession {
+  email: string;
+  didToken?: string;
+}
+
 const blankMessage = { text: "", error: false };
 
 export default function IssuerAdmin({ createMode = false }: { createMode?: boolean }) {
@@ -67,7 +74,11 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   const [publishableKey, setPublishableKey] = useState("");
   const [emailTemplateName, setEmailTemplateName] = useState<string | null>(null);
   const [email, setEmail] = useState("");
-  const [session, setSession] = useState<MagicEmbeddedSession | null>(null);
+  const [ready, setReady] = useState(false);
+  const [emailLogin, setEmailLogin] = useState(false);
+  const [passkeyOnly, setPasskeyOnly] = useState(true);
+  const [recovery, setRecovery] = useState("");
+  const [session, setSession] = useState<AdminSession | null>(null);
   const [events, setEvents] = useState<ManagedEvent[]>([]);
   const [selectedSlug, setSelectedSlug] = useState("");
   const [event, setEvent] = useState<ManagedEvent | null>(null);
@@ -90,6 +101,21 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   useEffect(() => {
     void (async () => {
       try {
+        const code = new URLSearchParams(window.location.hash.slice(1)).get("recovery");
+        if (code) {
+          setRecovery(code);
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+        const current = await requestJson<{ email: string | null; passkeyOnly: boolean }>(
+          "/api/admin/issuer/session",
+        );
+        setPasskeyOnly(current.passkeyOnly);
+        if (current.email) {
+          await loadList({ email: current.email });
+          setSession({ email: current.email });
+          return;
+        }
+        if (current.passkeyOnly) return;
         const config = await getAppConfig();
         const key = config.embeddedWallet.publishableKey || "";
         setPublishableKey(key);
@@ -103,9 +129,28 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
         await loadList(restored);
       } catch (error) {
         setMessage({ text: readable(error), error: true });
+      } finally {
+        setReady(true);
       }
     })();
   }, []);
+
+  async function signInWithPasskey() {
+    await run(async () => {
+      const next = await loginWithPasskey(requestJson);
+      await loadList(next);
+      setSession(next);
+    });
+  }
+
+  async function recoverPasskey() {
+    await run(async () => {
+      const code = recovery;
+      setRecovery("");
+      await addPasskey(requestJson, "重設後的 Passkey", code);
+      setMessage({ text: "新的 Passkey 已註冊，現在可以用它登入。", error: false });
+    });
+  }
 
   async function signIn() {
     await run(async () => {
@@ -152,7 +197,8 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
 
   async function signOut() {
     await run(async () => {
-      await logoutMagicEmailSession(publishableKey);
+      if (session?.didToken) await logoutMagicEmailSession(publishableKey);
+      else await requestJson("/api/admin/issuer/session", { method: "DELETE" });
       setSession(null);
       setGasReport(null);
       setEvents([]);
@@ -349,7 +395,7 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
     setPreview(dataUrl);
   }
 
-  async function loadList(active: MagicEmbeddedSession) {
+  async function loadList(active: AdminSession) {
     const response = await adminRequest<{ items: ManagedEvent[] }>(
       "/api/admin/issuer/events",
       active,
@@ -357,7 +403,8 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
     setEvents(response.items);
   }
 
-  async function freshSession(active: MagicEmbeddedSession) {
+  async function freshSession(active: AdminSession) {
+    if (!active.didToken) return active;
     const refreshed = await resumeMagicEmailSession(publishableKey);
     if (!refreshed || refreshed.email !== active.email) {
       throw new Error("管理者登入已逾時，請重新登入。");
@@ -382,31 +429,56 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   if (!session) {
     return (
       <section className="soft-card mx-auto max-w-xl rounded-[2rem] p-7 sm:p-10">
-        <span className="eyebrow">安全驗證 · 第 2 步</span>
-        <h1 className="mt-6 font-display text-4xl font-black sm:text-5xl">活動管理者登入</h1>
-        <p className="mt-4 leading-7 text-ink/58">
-          Passkey／MFA 已通過。請再用管理者 Email 收取一次性驗證碼，完成第二層驗證。
-        </p>
-        <label className="mt-8 block text-sm font-black" htmlFor="issuer-admin-email">
-          Email
-        </label>
-        <input
-          id="issuer-admin-email"
-          className="mt-2 w-full rounded-2xl border-2 border-purple/20 bg-white px-4 py-4 outline-none focus:border-purple"
-          type="email"
-          autoComplete="email"
-          value={email}
-          onChange={(input) => setEmail(input.target.value)}
-          onKeyDown={(key) => key.key === "Enter" && void signIn()}
-          placeholder="name@example.com"
-        />
-        <button
-          className="btn-primary mt-5 w-full justify-center"
-          disabled={busy || !email.trim()}
-          onClick={() => void signIn()}
-        >
-          {busy ? "正在驗證…" : "寄送驗證碼"}
-        </button>
+        <h1 className="font-display text-4xl font-black sm:text-5xl">活動管理者登入</h1>
+        {recovery ? (
+          <button
+            className="btn-primary mt-8 w-full justify-center"
+            disabled={busy || !ready}
+            onClick={() => void recoverPasskey()}
+          >
+            註冊新的 Passkey
+          </button>
+        ) : (
+          <button
+            className="btn-primary mt-8 w-full justify-center"
+            disabled={busy || !ready}
+            onClick={() => void signInWithPasskey()}
+          >
+            {busy ? "正在驗證…" : "用 Passkey 登入"}
+          </button>
+        )}
+        {ready && !passkeyOnly && !emailLogin && (
+          <button
+            className="mt-5 w-full text-sm font-bold text-ink/55 underline underline-offset-4"
+            onClick={() => setEmailLogin(true)}
+          >
+            改用 Email 驗證碼
+          </button>
+        )}
+        {emailLogin && (
+          <>
+            <label className="mt-8 block text-sm font-black" htmlFor="issuer-admin-email">
+              Email
+            </label>
+            <input
+              id="issuer-admin-email"
+              className="mt-2 w-full rounded-2xl border-2 border-purple/20 bg-white px-4 py-4 outline-none focus:border-purple"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(input) => setEmail(input.target.value)}
+              onKeyDown={(key) => key.key === "Enter" && void signIn()}
+              placeholder="name@example.com"
+            />
+            <button
+              className="btn-primary mt-5 w-full justify-center"
+              disabled={busy || !email.trim()}
+              onClick={() => void signIn()}
+            >
+              {busy ? "正在驗證…" : "寄送驗證碼"}
+            </button>
+          </>
+        )}
         {message.text && (
           <p
             className={`mt-5 rounded-2xl p-4 text-sm font-bold ${message.error ? "bg-pink-50 text-pink-800" : "bg-mint/30"}`}
@@ -607,6 +679,9 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
         >
           建立新活動設定
         </a>
+        <PasskeyPanel
+          request={async (path, init) => adminRequest(path, await freshSession(session), init)}
+        />
         <button
           className="mt-4 w-full text-sm font-bold text-ink/45 underline underline-offset-4"
           onClick={() => void signOut()}
@@ -945,7 +1020,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-async function verifyAdmin(session: MagicEmbeddedSession) {
+async function verifyAdmin(session: AdminSession) {
   await requestJson("/api/admin/issuer/session", {
     method: "POST",
     body: JSON.stringify({ didToken: session.didToken, email: session.email }),
@@ -954,12 +1029,14 @@ async function verifyAdmin(session: MagicEmbeddedSession) {
 
 async function adminRequest<T>(
   path: string,
-  session: MagicEmbeddedSession,
+  session: AdminSession,
   init: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${session.didToken}`);
-  headers.set("X-Issuer-Email", session.email);
+  if (session.didToken) {
+    headers.set("Authorization", `Bearer ${session.didToken}`);
+    headers.set("X-Issuer-Email", session.email);
+  }
   return requestJson<T>(path, { ...init, headers });
 }
 

@@ -50,6 +50,10 @@ export interface Bindings {
   TELEGRAM_GAS_CHAT_ID?: string;
   MAGIC_EMAIL_TEMPLATE_NAME?: string;
   ISSUER_ADMIN_EMAILS?: string;
+  ISSUER_ADMIN_AUTH_MODE?: string;
+  ISSUER_ADMIN_ORIGIN?: string;
+  ISSUER_ADMIN_RP_ID?: string;
+  ISSUER_ADMIN_AUDIT_ADDRESS?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_POLICY_AUD?: string;
   ACCESS_ADMIN_EMAILS?: string;
