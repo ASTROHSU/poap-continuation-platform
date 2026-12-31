@@ -1,4 +1,4 @@
-import { createPublicClient, http, type Hash } from "viem";
+import { createPublicClient, fallback, http, type Hash } from "viem";
 import { base } from "viem/chains";
 import {
   issuancePlan,
@@ -9,12 +9,18 @@ import {
 } from "../../frontend-astro/src/lib/issuer-issuance";
 import { encryptEmail, decryptEmail, randomToken, sha256Hex } from "./email-auth";
 import { loadIssuerEvent, type IssuerAdminIdentity } from "./issuer-admin";
+import { baseMainnetHistoryRpcUrl, baseMainnetLiveRpcUrls } from "./rpc-config";
 import type { Bindings } from "./types";
 import { ApiError } from "./validation";
 
 type IssuanceEnv = Pick<
   Bindings,
-  "LIVE_DB" | "ARCHIVE_BUCKET" | "BASE_MAINNET_RPC_URL" | "EMAIL_DATA_KEY"
+  | "LIVE_DB"
+  | "ARCHIVE_BUCKET"
+  | "BASE_MAINNET_RPC_URL"
+  | "BASE_MAINNET_FALLBACK_RPC_URL"
+  | "BASE_MAINNET_INDEXER_RPC_URL"
+  | "EMAIL_DATA_KEY"
 >;
 interface IssuanceRow {
   event_id: string;
@@ -24,10 +30,19 @@ interface IssuanceRow {
   claim_code_iv: string;
   access_code_hash: string;
 }
-const clientFor = (env: IssuanceEnv) =>
+// Public nodes rate-limit Cloudflare's shared addresses. With a single node, an issuance that
+// succeeded on chain could fail to synchronize, so every configured node is tried in turn.
+export const clientFor = (
+  env: Omit<IssuanceEnv, "LIVE_DB" | "ARCHIVE_BUCKET" | "EMAIL_DATA_KEY">,
+) =>
   createPublicClient({
     chain: base,
-    transport: http(env.BASE_MAINNET_RPC_URL, { timeout: 15_000, retryCount: 0 }),
+    transport: fallback(
+      [...new Set([...baseMainnetLiveRpcUrls(env), baseMainnetHistoryRpcUrl(env)])].map((url) =>
+        http(url, { timeout: 10_000, retryCount: 0 }),
+      ),
+      { retryCount: 1 },
+    ),
   });
 
 // One-time recovery of owner-signed transactions whose platform sync never completed

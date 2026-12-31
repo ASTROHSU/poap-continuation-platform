@@ -2,6 +2,7 @@ import { applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters, encodeEventTopics } from "viem";
 import {
+  clientFor,
   synchronizeIssuerIssuance,
   synchronizeIssuerSupply,
   recoverIssuerIssuances,
@@ -326,4 +327,29 @@ describe("on-chain max supply synchronization", () => {
     expect(new Set(results.map((result) => result.claimUrl)).size).toBe(2);
     expect(await counts()).toMatchObject({ slots: 400, pools: 2 });
   });
+});
+
+it("falls through rate-limited nodes, which would otherwise strand an issued event as a draft", async () => {
+  const asked: string[] = [];
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    asked.push(new URL(url).hostname);
+    return url.includes("third.test")
+      ? Response.json({ jsonrpc: "2.0", id: 1, result: "0x2105" })
+      : Response.json(
+          { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Rate limit exceeded" } },
+          { status: 429 },
+        );
+  });
+  try {
+    const nodes = {
+      BASE_MAINNET_RPC_URL: "https://first.test",
+      BASE_MAINNET_FALLBACK_RPC_URL: "https://second.test",
+      BASE_MAINNET_INDEXER_RPC_URL: "https://third.test",
+    };
+    expect(await clientFor(nodes).getChainId()).toBe(8453);
+    expect(asked).toEqual(["first.test", "second.test", "third.test"]);
+  } finally {
+    fetchMock.mockRestore();
+  }
 });
