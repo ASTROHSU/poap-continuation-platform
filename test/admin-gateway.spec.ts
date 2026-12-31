@@ -115,7 +115,7 @@ describe("issuer admin gateway", () => {
     const mockedFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
     try {
       await gateway.fetch(
-        new Request("https://admin.example.test//untrusted.example/path", {
+        new Request("https://admin.example.test/media//untrusted.example/path", {
           headers: {
             "cf-access-jwt-assertion": `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`,
           },
@@ -124,7 +124,54 @@ describe("issuer admin gateway", () => {
       );
       const target = new URL(String(mockedFetch.mock.calls[0][0]));
       expect(target.origin).toBe("https://frontend.example.test");
-      expect(target.pathname).toBe("//untrusted.example/path");
+      expect(target.pathname).toBe("/media//untrusted.example/path");
+    } finally {
+      mockedFetch.mockRestore();
+    }
+  });
+
+  it("opens only the management pages and their files", async () => {
+    const mockedFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const passkey = env({ ISSUER_ADMIN_AUTH_MODE: "passkey" });
+    try {
+      for (const path of [
+        "/_image?href=/media/a.avif&f=webp",
+        "//evil.example/x",
+        "/events",
+        "/media/../_image",
+      ]) {
+        const response = await gateway.fetch(
+          new Request(`https://admin.example.test${path}`),
+          passkey,
+        );
+        expect(response.status, path).toBe(404);
+      }
+      const post = new Request("https://admin.example.test/", { method: "POST", body: "x" });
+      expect((await gateway.fetch(post, passkey)).status).toBe(404);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      mockedFetch.mockRestore();
+    }
+  });
+
+  it("lets the signing page run only its own scripts and reach only known services", async () => {
+    const html = '<script>start()</script><script type="module" src="/_astro/a.js"></script>';
+    const mockedFetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(html, { headers: { "content-type": "text/html" } }));
+    try {
+      const response = await gateway.fetch(
+        new Request("https://admin.example.test/"),
+        env({ ISSUER_ADMIN_AUTH_MODE: "passkey" }),
+      );
+      const policy = response.headers.get("content-security-policy") || "";
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("start()"));
+      const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+      const scripts = policy.split("; ").find((part) => part.startsWith("script-src"));
+      expect(scripts).toBe(`script-src 'self' 'sha256-${hash}'`);
+      expect(policy).toContain("default-src 'self'");
+      expect(policy).toContain("wss://relay.walletconnect.org");
+      expect(await response.text()).toBe(html);
     } finally {
       mockedFetch.mockRestore();
     }
