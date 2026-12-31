@@ -2,6 +2,7 @@ import {
   concat,
   createPublicClient,
   encodeFunctionData,
+  fallback,
   http,
   zeroHash,
   type Address,
@@ -33,7 +34,12 @@ import {
 export const issuerPublicClient = () =>
   createPublicClient({
     chain: base,
-    transport: http("https://base-rpc.publicnode.com", { timeout: 15_000, retryCount: 0 }),
+    transport: fallback(
+      ["https://base-rpc.publicnode.com", "https://mainnet.base.org"].map((url) =>
+        http(url, { timeout: 10_000, retryCount: 0 }),
+      ),
+      { retryCount: 1 },
+    ),
   });
 export type IssuerPublicClient = ReturnType<typeof issuerPublicClient>;
 
