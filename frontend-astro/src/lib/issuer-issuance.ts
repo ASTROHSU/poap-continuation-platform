@@ -40,6 +40,12 @@ const tokenIds: Record<string, number> = {
   "donation-monthly-2026": 14,
   "donation-quarterly-2026": 15,
   "donation-yearly-2026": 16,
+  // January 2027 association events (17-21 verified unconfigured on chain before assignment).
+  "january-book-club-2027": 17,
+  "platform-operations-financial-calculator-2027-01": 18,
+  "charity-annual-meeting-2027": 19,
+  "abundance-philanthropist-2027": 20,
+  "abundance-promoter-2027": 21,
 };
 
 export interface IssuanceEvent {
