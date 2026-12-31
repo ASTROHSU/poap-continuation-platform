@@ -46,9 +46,65 @@ export default {
         401,
       );
     }
-    return proxyFrontend(request, frontend, secret, incoming);
+    if (!SAFE_METHODS.has(request.method.toUpperCase()) || !isManagementPath(incoming.pathname))
+      return new Response("Not found", { status: 404 });
+    const response = await proxyFrontend(request, frontend, secret, incoming);
+    return env.ISSUER_ADMIN_AUTH_MODE === "passkey" ? restrictScripts(response) : response;
   },
 };
+
+// The admin hostname serves the management pages and their files, nothing else the site offers.
+function isManagementPath(pathname: string): boolean {
+  return (
+    ["/", "/issuer", "/issuer/", "/issuer/manage", "/issuer/manage/"].includes(pathname) ||
+    ["/_astro/", "/brand/", "/media/"].some((prefix) => pathname.startsWith(prefix))
+  );
+}
+
+const WALLETCONNECT = [
+  "wss://relay.walletconnect.org",
+  "wss://relay.walletconnect.com",
+  "https://rpc.walletconnect.org",
+  "https://pulse.walletconnect.org",
+  "https://verify.walletconnect.org",
+  "https://verify.walletconnect.com",
+];
+
+/**
+ * This page asks a wallet to sign. Only our own files and the page's own startup scripts may
+ * run, and it may only talk to our API, the Base nodes and WalletConnect. The page shell holds
+ * no user content, so hashing the inline scripts it arrives with does not bless injected ones.
+ */
+async function restrictScripts(response: Response): Promise<Response> {
+  if (!response.headers.get("content-type")?.includes("text/html")) return response;
+  const html = await response.text();
+  const hashes = await Promise.all(
+    [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(
+      async ([, source]) => {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+        return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`;
+      },
+    ),
+  );
+  const headers = new Headers(response.headers);
+  headers.set(
+    "content-security-policy",
+    [
+      "default-src 'self'",
+      `script-src 'self' ${hashes.join(" ")}`.trim(),
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob: https://poap.blocktrend.today",
+      "font-src 'self' data:",
+      `connect-src 'self' https://base-rpc.publicnode.com https://mainnet.base.org ${WALLETCONNECT.join(" ")}`,
+      "frame-src https://verify.walletconnect.org https://verify.walletconnect.com",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+      "object-src 'none'",
+    ].join("; "),
+  );
+  return new Response(html, { status: response.status, headers });
+}
 
 function hasAccessAssertion(request: Request): boolean {
   const assertion = request.headers.get("cf-access-jwt-assertion")?.trim() || "";

@@ -4,7 +4,7 @@
   "account_id": "1847680308a50bee067822bdf66cb4d2",
   "main": "workers/admin-gateway/index.ts",
   "compatibility_date": "2026-08-12",
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
   "routes": [
     {

@@ -5,7 +5,7 @@
   "compatibility_date": "2026-03-10",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
-  "preview_urls": true,
+  "preview_urls": false,
   "routes": [],
   "triggers": {
     "crons": ["* * * * *"],
