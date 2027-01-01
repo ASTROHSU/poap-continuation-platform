@@ -9,6 +9,7 @@ import { getAppConfig } from "../lib/live-api";
 import { issuedOnChain, issuerPublicClient, loadJournal, ownership } from "../lib/issuer-wallet";
 import ChangeSigner from "./ChangeSigner";
 import ClaimShare from "./ClaimShare";
+import GasPanel, { type GasReport, type GasState } from "./GasPanel";
 import EventGrid, { eventState } from "./EventGrid";
 import IssuePanel from "./IssuePanel";
 import PasskeyPanel from "./PasskeyPanel";
@@ -97,11 +98,7 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
   const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(blankMessage);
-  const [gasReport, setGasReport] = useState<{
-    summary: string;
-    csv: string;
-    warning: string;
-  } | null>(null);
+  const [gas, setGas] = useState<GasState | null>(null);
   const [savedResult, setSavedResult] = useState<SavedResult | null>(null);
 
   const { issuable, pending } = useMemo(() => {
@@ -213,29 +210,16 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       const active = await freshSession(session);
       const data = await adminRequest<{
         notificationsConfigured: boolean;
-        items: Array<{ summary: string | null; csv: string | null; lastErrorAt: number | null }>;
+        items: Array<{ report: GasReport | null; csv: string | null; lastErrorAt: number | null }>;
       }>("/api/admin/issuer/gas", active);
       const item = data.items[0];
-      setGasReport({
-        summary: item?.summary || "正在建立首次使用報表，請稍後重新整理。",
-        csv: item?.csv || "",
-        warning: item?.lastErrorAt
-          ? "最近一次檢查未完成，下方是最後成功的報表。"
-          : !data.notificationsConfigured
-            ? "Telegram 收件設定尚未完成，目前不會發送提醒。"
-            : "",
+      setGas({
+        report: item?.report ?? null,
+        csv: item?.csv ?? "",
+        lastErrorAt: item?.lastErrorAt ?? null,
+        notificationsConfigured: data.notificationsConfigured,
       });
     });
-  }
-
-  function downloadGasReport() {
-    if (!gasReport?.csv) return;
-    const url = URL.createObjectURL(new Blob([gasReport.csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "gas-usage.csv";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function signOut() {
@@ -243,7 +227,7 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
       if (session?.didToken) await logoutMagicEmailSession(publishableKey);
       else await requestJson("/api/admin/issuer/session", { method: "DELETE" });
       setSession(null);
-      setGasReport(null);
+      setGas(null);
       setEvents([]);
       setEvent(null);
       setSavedResult(null);
@@ -698,32 +682,14 @@ export default function IssuerAdmin({ createMode = false }: { createMode?: boole
           <h1 className="text-4xl font-black">活動</h1>
           <div className="flex flex-wrap gap-3">
             <button className="btn-secondary" disabled={busy} onClick={() => void showGasReport()}>
-              Gas 報表
+              Gas 手續費
             </button>
             <a className="btn-primary" href="/issuer/">
               新增活動
             </a>
           </div>
         </div>
-        {gasReport && (
-          <div className="soft-card mb-8 rounded-[2rem] p-6" aria-live="polite">
-            <div className="flex items-start justify-between gap-4">
-              <h2 className="text-xl font-black">Gas 餘額與使用報表</h2>
-              <button className="text-sm font-bold underline" onClick={() => setGasReport(null)}>
-                收起
-              </button>
-            </div>
-            {gasReport.warning && <p className="mt-3 font-bold text-leaf">{gasReport.warning}</p>}
-            <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-7">
-              {gasReport.summary}
-            </p>
-            {gasReport.csv && (
-              <button className="btn-secondary mt-4" onClick={downloadGasReport}>
-                下載活動與日期明細 CSV
-              </button>
-            )}
-          </div>
-        )}
+        {gas && <GasPanel state={gas} onClose={() => setGas(null)} />}
         <IssuePanel
           events={toIssue}
           pending={pending}
