@@ -5,6 +5,7 @@ import {
   notificationDue,
   receiptFeeWei,
   runGasMonitor,
+  withLiveBalance,
   summarize,
   taipeiDate,
   gasCaption,
@@ -212,6 +213,23 @@ describe("durable scheduled gas monitor", () => {
     expect(
       await runGasMonitor({ ...bindings, TELEGRAM_GAS_CHAT_ID: "" }, now + 17 * 60_000),
     ).toEqual({ status: "awaiting_telegram" });
+    expect(n.messages).toHaveLength(1);
+  });
+  it("shows a top-up at once and keeps the stored balance when the chain is unreachable", async () => {
+    const n = network(LOW / 2n);
+    await runGasMonitor(bindings);
+    const row = await bindings.LIVE_DB.prepare("SELECT report_json FROM gas_monitor_state").first();
+    const stored = { ...JSON.parse(row.report_json), averageMintWei: "1000000000000" };
+    expect(stored.level).toBe("low");
+    n.balance = LOW * 3n;
+    expect(await withLiveBalance(bindings, stored)).toMatchObject({
+      balanceWei: (LOW * 3n).toString(),
+      level: "healthy",
+      estimatedMints: 600,
+      balanceAt: expect.any(String),
+    });
+    n.rpcFailure = true;
+    expect(await withLiveBalance(bindings, stored)).toEqual(stored);
     expect(n.messages).toHaveLength(1);
   });
   it("atomically permits only one overlapping scheduled run", async () => {

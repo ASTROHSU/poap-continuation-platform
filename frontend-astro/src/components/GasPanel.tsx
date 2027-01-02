@@ -12,6 +12,7 @@ export interface GasReport {
   at: string;
   relayer: string;
   balanceWei: string;
+  balanceAt?: string;
   level: "healthy" | "low" | "critical";
   lowWei: string;
   estimatedMints: number | null;
@@ -160,6 +161,10 @@ export default function GasPanel({ state, onClose }: { state: GasState; onClose:
           {money(String(low * 1e18), twdPerEth)}（黑線）就該補。
           {!state.notificationsConfigured && "目前不會自動通知，要自己回來看。"}
         </p>
+        <p className="mt-1 text-sm text-ink/65">
+          餘額查詢時間：{time(report.balanceAt ?? report.at)}
+          。剛補款的話，到帳後重按一次「Gas 手續費」就會更新。
+        </p>
       </div>
 
       {(report.pendingJobs > 0 || report.failedJobs > 0) && (
@@ -257,7 +262,7 @@ export default function GasPanel({ state, onClose }: { state: GasState; onClose:
       <details className="mt-6 text-sm text-ink/65">
         <summary className="cursor-pointer font-bold">技術資訊</summary>
         <ul className="mt-3 space-y-1 leading-6">
-          <li>更新時間：{time(report.at)}</li>
+          <li>發行與手續費統計時間：{time(report.at)}（約每 15 分鐘更新）</li>
           <li>餘額：{eth(report.balanceWei).toFixed(8)} ETH</li>
           <li>
             鏈上同步進度：

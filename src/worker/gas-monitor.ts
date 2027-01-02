@@ -40,6 +40,10 @@ export interface GasReport {
   lowWei: string;
   criticalWei: string;
   estimatedMints: number | null;
+  /** Average fee behind estimatedMints, so a newer balance can be re-estimated. */
+  averageMintWei: string | null;
+  /** Set when the balance was read after the rest of the report. */
+  balanceAt?: string;
   pendingJobs: number;
   failedJobs: number;
   missingReceipts: number;
@@ -341,6 +345,7 @@ async function collectReport(
     lowWei: low.toString(),
     criticalWei: critical.toString(),
     estimatedMints: average && average > 0n ? Number(balance / average) : null,
+    averageMintWei: average?.toString() ?? null,
     pendingJobs: jobs.results
       .filter((j) => !["confirmed", "failed"].includes(j.status))
       .reduce((s, j) => s + j.count, 0),
@@ -370,6 +375,39 @@ async function collectReport(
       .sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug)),
     twdPerEth,
   };
+}
+
+/** The stored report with the balance as it is now, so a top-up shows without waiting for the next run. */
+export async function withLiveBalance(
+  env: Bindings,
+  report: GasReport,
+  now = Date.now(),
+): Promise<GasReport> {
+  // Reports stored before averageMintWei existed are replaced by the next scheduled run.
+  if (report.averageMintWei === undefined) return report;
+  try {
+    const [hex] = await rpcBatch(baseMainnetRpcUrl(env), [
+      ["eth_getBalance", [report.relayer, "latest"]],
+    ]);
+    if (typeof hex !== "string" || !/^0x[0-9a-f]+$/i.test(hex)) return report;
+    const balance = BigInt(hex);
+    const average = report.averageMintWei === null ? null : BigInt(report.averageMintWei);
+    return {
+      ...report,
+      balanceWei: balance.toString(),
+      balanceAt: new Date(now).toISOString(),
+      level: alertLevel(
+        balance,
+        average,
+        report.level,
+        BigInt(report.lowWei),
+        BigInt(report.criticalWei),
+      ),
+      estimatedMints: average ? Number(balance / average) : null,
+    };
+  } catch {
+    return report;
+  }
 }
 
 function money(wei: string, report: GasReport): string {
