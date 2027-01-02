@@ -123,7 +123,7 @@ import {
   registerPasskey,
   removePasskey,
 } from "./admin-passkey";
-import { runGasMonitor, gasCaption, gasCsv } from "./gas-monitor";
+import { runGasMonitor, gasCaption, gasCsv, withLiveBalance } from "./gas-monitor";
 import {
   mirrorArchiveMediaBatch,
   parseArchiveMediaMirrorRequest,
@@ -504,17 +504,25 @@ app.get("/api/admin/issuer/gas", async (context) => {
   const rows = await context.env.LIVE_DB.prepare(
     "SELECT report_json, last_error_at FROM gas_monitor_state WHERE chain_id = 8453 ORDER BY relayer",
   ).all<{ report_json: string | null; last_error_at: number | null }>();
+  const items = await Promise.all(
+    rows.results.map(async (row) => {
+      const report = row.report_json
+        ? await withLiveBalance(context.env, JSON.parse(row.report_json))
+        : null;
+      return {
+        report,
+        summary: report && gasCaption(report, false),
+        csv: report && gasCsv(report),
+        lastErrorAt: row.last_error_at,
+      };
+    }),
+  );
   return context.json(
     {
       notificationsConfigured: Boolean(
         context.env.TELEGRAM_GAS_BOT_TOKEN && context.env.TELEGRAM_GAS_CHAT_ID,
       ),
-      items: rows.results.map((row) => ({
-        report: row.report_json ? JSON.parse(row.report_json) : null,
-        summary: row.report_json ? gasCaption(JSON.parse(row.report_json), false) : null,
-        csv: row.report_json ? gasCsv(JSON.parse(row.report_json)) : null,
-        lastErrorAt: row.last_error_at,
-      })),
+      items,
     },
     200,
     { "Cache-Control": "private, no-store" },
