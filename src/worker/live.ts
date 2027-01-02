@@ -135,6 +135,40 @@ const EVENT_SELECT = `
   FROM live_events
 `;
 
+export interface ShowcaseEvent {
+  title: string;
+  imageUrl: string;
+  startsAt: string;
+  issuer: string;
+}
+
+/**
+ * What the homepage shows: the nearest event (kept for a day after it starts) and the latest
+ * ones already held. Later events stay out, so nothing is announced here before its turn.
+ */
+export async function fetchEventShowcase(
+  db: D1Database,
+  now = new Date(),
+): Promise<{ next: ShowcaseEvent | null; recent: ShowcaseEvent[] }> {
+  const columns = "title, image_url AS imageUrl, starts_at AS startsAt, issuer";
+  const dayAgo = new Date(now.getTime() - 86_400_000).toISOString();
+  const [next, recent] = await db.batch<ShowcaseEvent>([
+    db
+      .prepare(
+        `SELECT ${columns} FROM live_events WHERE status = 'published' AND starts_at > ?
+         ORDER BY starts_at, CAST(token_id AS INTEGER) LIMIT 1`,
+      )
+      .bind(dayAgo),
+    db
+      .prepare(
+        `SELECT ${columns} FROM live_events WHERE status = 'published' AND starts_at <= ?
+         ORDER BY starts_at DESC, CAST(token_id AS INTEGER) DESC LIMIT 6`,
+      )
+      .bind(dayAgo),
+  ]);
+  return { next: next.results[0] ?? null, recent: recent.results };
+}
+
 export async function fetchLiveEvent(
   db: D1ReadClient,
   slug: string,
