@@ -119,29 +119,8 @@ Astro.response.headers.set(
     </div>
   </section>
 
-  <section class="ref-section ref-latest" id="latest-drop">
-    <div class="ref-ghost-line ref-ghost-moving ref-ghost-reverse" aria-hidden="true">
-      <div class="ref-ghost-track">
-        <div class="ref-ghost-group"><span>最新 DROP</span><span>最新 DROP</span><span>最新 DROP</span></div>
-        <div class="ref-ghost-group"><span>最新 DROP</span><span>最新 DROP</span><span>最新 DROP</span></div>
-      </div>
-    </div>
+  <section class="ref-section" id="community">
     <div class="ref-container relative z-10">
-      <div class="ref-section-label"><strong>03</strong><span>最近發行</span></div>
-      <h2 class="ref-section-title">最近留下的<span>紀念</span></h2>
-
-      {recent.length > 0 && (
-        <ul class="ref-recent">
-          {recent.map((event) => (
-            <li>
-              <img src={thumbnail(event.imageUrl)} alt="" loading="lazy" decoding="async" />
-              <h3>{event.title}</h3>
-              <p>{taipeiDate(event.startsAt)}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-
       <div class="ref-community">
         <div><p class="ref-kicker">誰正在使用？</p><h3>先從我們自己的社群開始</h3><p>目前由兆量富足教育協會發行，為讀書會、課程與社群活動留下可驗證的共同記錄。</p></div>
         <div class="ref-community-tags"><span>線上讀書會</span><span>教育課程</span><span>社群聚會</span><span>參與紀念</span></div>

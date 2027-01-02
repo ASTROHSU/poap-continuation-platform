@@ -70,7 +70,6 @@ svg {
 .ref-story-grid > *,
 .ref-process-grid > *,
 .ref-continuity-grid > *,
-.ref-recent > *,
 .ref-community > * {
   min-width: 0;
 }
@@ -80,16 +79,13 @@ svg {
 .ref-story-card h3,
 .ref-story-card p,
 .ref-process-card h3,
-.ref-process-card p,
-.ref-recent h3,
-.ref-recent p {
+.ref-process-card p {
   overflow-wrap: anywhere;
 }
 
 #top,
 #what-is-poap,
 #how-it-works,
-#latest-drop,
 #collection-search-section {
   scroll-margin-top: 5.75rem;
 }
@@ -471,7 +467,7 @@ svg {
   scroll-margin-top: 5rem;
 }
 .ref-what,
-.ref-latest {
+#community {
   background: white;
 }
 .ref-ghost-line {
@@ -506,9 +502,6 @@ svg {
   flex: none;
   gap: 2.5rem;
   padding-right: 2.5rem;
-}
-.ref-ghost-reverse .ref-ghost-track {
-  animation-direction: reverse;
 }
 .ref-section-label {
   display: flex;
@@ -810,47 +803,11 @@ svg {
   color: #c6e9b1;
 }
 
-.ref-latest {
-  padding-top: 7rem;
-}
-.ref-recent {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.5rem;
-  margin-top: 3rem;
-}
-.ref-recent li {
-  border: 2px solid #dddaff;
-  border-radius: 1.8rem;
-  background: #f5f4ff;
-  padding: 1.25rem;
-  box-shadow: 0 0.5rem 0 #e6e3ff;
-}
-.ref-recent img {
-  width: 100%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: white;
-  object-fit: cover;
-}
-.ref-recent h3 {
-  margin-top: 1.1rem;
-  color: #2f2a47;
-  font-size: 1.15rem;
-  font-weight: 900;
-  line-height: 1.5;
-}
-.ref-recent p {
-  margin-top: 0.3rem;
-  color: #6b6588;
-  font-size: 0.85rem;
-}
 .ref-community {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2.5rem;
   align-items: center;
-  margin-top: 4.2rem;
 }
 .ref-community h3 {
   margin-top: 1rem;
@@ -1769,24 +1726,8 @@ svg {
   .ref-arrow {
     min-height: 2rem;
   }
-  .ref-latest {
-    padding-top: 5rem;
-  }
-  .ref-recent {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 0.9rem;
-    margin-top: 2rem;
-  }
-  .ref-recent li {
-    border-radius: 1.3rem;
-    padding: 0.8rem;
-  }
-  .ref-recent h3 {
-    font-size: 1rem;
-  }
   .ref-community {
     gap: 1.7rem;
-    margin-top: 3rem;
   }
   .ref-community h3 {
     font-size: 1.65rem;
