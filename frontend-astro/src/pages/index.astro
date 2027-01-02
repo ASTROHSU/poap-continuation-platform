@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import TaiwanSkyline from "../components/TaiwanSkyline.astro";
 import CollectionSearch from "../components/CollectionSearch";
 import { getShowcase, taipeiDate, thumbnail } from "../lib/showcase";
 
@@ -75,6 +76,7 @@ Astro.response.headers.set(
       <div class="ref-section-label"><strong>01</strong><span>這是什麼？</span></div>
       <h2 class="ref-section-title">POAP 是共同經歷的<span>數位紀念</span></h2>
       <div class="ref-story-grid">
+        <TaiwanSkyline small />
         <article class="ref-story-card ref-story-purple">
           <small>過去</small>
           <h3>每一枚 POAP，都在記錄「我曾在場」</h3>
@@ -134,5 +136,6 @@ Astro.response.headers.set(
       <h2>記憶留下，<span>故事繼續。</span></h2>
       <p>查詢歷史 POAP，也收藏兆量富足教育協會的新活動紀念。</p>
     </div>
+    <TaiwanSkyline />
   </section>
 </BaseLayout>
