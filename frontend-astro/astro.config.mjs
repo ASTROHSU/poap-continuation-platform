@@ -12,8 +12,18 @@ if (
 
 export default defineConfig({
   output: "server",
-  adapter: vercel(),
-  // Nothing here uses image optimization, but its public endpoint would still decode images
+  // Event artwork is about 2 MB each. Vercel's own service makes the thumbnails, outside our server.
+  adapter: vercel({
+    imagesConfig: {
+      sizes: [640],
+      qualities: [75],
+      domains: [],
+      localPatterns: [{ pathname: "^/media/live/events/.*$", search: "" }],
+      formats: ["image/webp"],
+      minimumCacheTTL: 2_678_400,
+    },
+  }),
+  // Astro's public endpoint would decode images inside our server
   // with native codecs (GHSA-26w7-cxv4-gfx2). Passthrough removes the decoder.
   image: { service: passthroughImageService() },
   integrations: [react()],

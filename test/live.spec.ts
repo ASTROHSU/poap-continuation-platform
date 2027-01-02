@@ -25,6 +25,7 @@ import {
 } from "../src/worker/email-wallets";
 import { buildMagicLinkEmail } from "../src/worker/email";
 import {
+  fetchEventShowcase,
   beginLiveClaimRelay,
   fetchLiveClaim,
   recordLiveClaimRelayTransaction,
@@ -51,6 +52,49 @@ beforeAll(async () => {
 });
 
 describe("continuation claim API", () => {
+  it("shows the homepage the nearest event and past ones, never drafts or later plans", async () => {
+    const insert = (slug: string, startsAt: string, status: string, tokenId: string) =>
+      bindings.LIVE_DB.prepare(
+        `INSERT INTO live_events (event_id, slug, title, description, image_url, starts_at,
+           claim_opens_at, claim_closes_at, max_supply, status, token_id)
+         VALUES (?1, ?1, ?1, 'd', '/media/x.png', ?2, ?2, '2099-12-31T00:00:00.000Z', 10, ?3, ?4)`,
+      ).bind(slug, startsAt, status, tokenId);
+    const slugs = ["show-past", "show-today", "show-later", "show-draft"];
+    await bindings.LIVE_DB.batch([
+      insert(slugs[0], "2026-09-01T12:00:00.000Z", "published", "9001"),
+      insert(slugs[1], "2026-09-10T12:00:00.000Z", "published", "9002"),
+      insert(slugs[2], "2026-09-20T12:00:00.000Z", "published", "9003"),
+      insert(slugs[3], "2026-09-05T12:00:00.000Z", "draft", "9004"),
+    ]);
+    try {
+      const during = await fetchEventShowcase(
+        bindings.LIVE_DB,
+        new Date("2026-09-10T20:00:00.000Z"),
+      );
+      expect(during.next?.title).toBe("show-today");
+      expect(during.recent[0].title).toBe("show-past");
+      const titles = during.recent.map((event) => event.title);
+      expect(titles).not.toContain("show-later");
+      expect(titles).not.toContain("show-draft");
+
+      const after = await fetchEventShowcase(bindings.LIVE_DB, new Date("2026-09-12T00:00:00Z"));
+      expect(after.next?.title).toBe("show-later");
+      expect(after.recent[0].title).toBe("show-today");
+
+      const response = await SELF.fetch("https://example.test/api/live/events");
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { recent: object[] };
+      expect(Object.keys(body.recent[0]).sort()).toEqual([
+        "imageUrl",
+        "issuer",
+        "startsAt",
+        "title",
+      ]);
+    } finally {
+      await bindings.LIVE_DB.prepare("DELETE FROM live_events WHERE slug LIKE 'show-%'").run();
+    }
+  });
+
   it("lists and loads only Base mainnet events in the production issuer manager", async () => {
     await bindings.LIVE_DB.prepare(
       `INSERT INTO live_events (

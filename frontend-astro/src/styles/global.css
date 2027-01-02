@@ -70,7 +70,7 @@ svg {
 .ref-story-grid > *,
 .ref-process-grid > *,
 .ref-continuity-grid > *,
-.ref-feature-drop > *,
+.ref-recent > *,
 .ref-community > * {
   min-width: 0;
 }
@@ -81,8 +81,8 @@ svg {
 .ref-story-card p,
 .ref-process-card h3,
 .ref-process-card p,
-.ref-feature-copy h3,
-.ref-feature-copy p {
+.ref-recent h3,
+.ref-recent p {
   overflow-wrap: anywhere;
 }
 
@@ -363,6 +363,12 @@ svg {
 .ref-badge-wrap {
   width: 73%;
   margin: 1.5rem auto 1.8rem;
+}
+.ref-badge-wrap img {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  object-fit: cover;
 }
 .ref-drop-copy {
   border-top: 2px solid #efedff;
@@ -807,70 +813,37 @@ svg {
 .ref-latest {
   padding-top: 7rem;
 }
-.ref-feature-drop {
+.ref-recent {
   display: grid;
-  grid-template-columns: minmax(15rem, 20rem) 1fr;
-  gap: 2.8rem;
-  align-items: center;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1.5rem;
   margin-top: 3rem;
-  border: 2px solid #dddaff;
-  border-radius: 2.25rem;
-  background: #f5f4ff;
-  padding: 2.5rem;
-  box-shadow: 0 0.75rem 0 #e6e3ff;
 }
-.ref-feature-art {
+.ref-recent li {
   border: 2px solid #dddaff;
+  border-radius: 1.8rem;
+  background: #f5f4ff;
+  padding: 1.25rem;
+  box-shadow: 0 0.5rem 0 #e6e3ff;
+}
+.ref-recent img {
+  width: 100%;
+  aspect-ratio: 1;
   border-radius: 50%;
   background: white;
-  padding: 0.6rem;
+  object-fit: cover;
 }
-.ref-feature-tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.8rem;
-}
-.ref-feature-tags span,
-.ref-feature-tags strong {
-  border: 1.5px solid #dddaff;
-  border-radius: 999px;
-  background: white;
-  padding: 0.45rem 0.85rem;
-  color: #5e58a5;
-  font-family: "Rubik", sans-serif;
-  font-size: 0.72rem;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-}
-.ref-feature-tags strong {
-  border-color: #c6e9b1;
-  background: #ecfce4;
-  color: #4b7a3a;
-  font-family: "Noto Sans TC", sans-serif;
-  letter-spacing: 0;
-}
-.ref-feature-copy h3 {
-  margin-top: 1.4rem;
+.ref-recent h3 {
+  margin-top: 1.1rem;
   color: #2f2a47;
-  font-size: clamp(2rem, 3.4vw, 2.7rem);
+  font-size: 1.15rem;
   font-weight: 900;
+  line-height: 1.5;
 }
-.ref-feature-copy p {
-  margin-top: 0.9rem;
-  color: #473e6b;
-  line-height: 1.8;
-}
-.ref-feature-copy > b {
-  display: inline-flex;
-  margin-top: 1.7rem;
-  border-radius: 999px;
-  background: #5e58a5;
-  padding: 0.95rem 1.5rem;
-  color: white;
-  font-size: 0.95rem;
-  font-weight: 900;
-  box-shadow: 0 0.25rem 0 #473e6b;
+.ref-recent p {
+  margin-top: 0.3rem;
+  color: #6b6588;
+  font-size: 0.85rem;
 }
 .ref-community {
   display: grid;
@@ -1602,15 +1575,6 @@ svg {
   box-shadow: 0 0 0 4px rgba(124, 114, 226, 0.14);
 }
 
-.badge-art {
-  position: relative;
-  aspect-ratio: 1;
-  overflow: hidden;
-  border-radius: 50%;
-  background: #fff url("/images/2026-08-online-book-club.jpg") center / cover no-repeat;
-  box-shadow: 0 22px 45px rgba(35, 79, 130, 0.24);
-}
-
 .soft-card {
   border: 1px solid #dddaff;
   background: rgba(255, 255, 255, 0.92);
@@ -1668,9 +1632,6 @@ svg {
   }
   .ref-process-card {
     min-height: 15rem;
-  }
-  .ref-feature-drop {
-    grid-template-columns: minmax(13rem, 18rem) 1fr;
   }
   .ref-community {
     grid-template-columns: 1fr;
@@ -1811,18 +1772,17 @@ svg {
   .ref-latest {
     padding-top: 5rem;
   }
-  .ref-feature-drop {
-    grid-template-columns: 1fr;
-    gap: 1.5rem;
-    padding: 1.35rem;
-    border-radius: 1.5rem;
+  .ref-recent {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.9rem;
+    margin-top: 2rem;
   }
-  .ref-feature-art {
-    width: min(16rem, 80%);
-    margin-inline: auto;
+  .ref-recent li {
+    border-radius: 1.3rem;
+    padding: 0.8rem;
   }
-  .ref-feature-copy h3 {
-    font-size: 1.8rem;
+  .ref-recent h3 {
+    font-size: 1rem;
   }
   .ref-community {
     gap: 1.7rem;

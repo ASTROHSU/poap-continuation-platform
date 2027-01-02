@@ -1,6 +1,16 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import CollectionSearch from "../components/CollectionSearch";
+import { getShowcase, taipeiDate, thumbnail } from "../lib/showcase";
+
+const { next, recent } = await getShowcase();
+const featured = next ?? recent[0];
+const upcoming = next && Date.parse(next.startsAt) > Date.now();
+// A failed lookup must not stay cached as an empty homepage.
+Astro.response.headers.set(
+  "Cache-Control",
+  featured ? "public, max-age=0, s-maxage=300, stale-while-revalidate=86400" : "no-store",
+);
 ---
 
 <BaseLayout title="底加｜查看你的 POAP 收藏" description="輸入 Email、ENS 或 Ethereum 錢包地址，在底加查看你的 POAP 收藏。">
@@ -31,17 +41,17 @@ import CollectionSearch from "../components/CollectionSearch";
         </div>
       </div>
 
-      <div class="ref-drop-stage" aria-label="最新數位紀念：8 月線上讀書會">
+      <div class="ref-drop-stage" aria-label={featured ? `${upcoming ? "即將登場" : "最新紀念"}：${featured.title}` : "數位紀念"}>
         <div class="ref-ring ref-ring-solid" aria-hidden="true"></div>
         <div class="ref-ring ref-ring-dashed" aria-hidden="true"></div>
         <div class="ref-spark ref-spark-one" aria-hidden="true"></div>
         <div class="ref-spark ref-spark-two" aria-hidden="true"></div>
         <div class="ref-hero-drop">
-          <div class="ref-drop-meta"><span>最新 DROP</span><strong>活動紀念</strong></div>
-          <div class="ref-badge-wrap"><div class="badge-art"></div></div>
+          <div class="ref-drop-meta"><span>{upcoming ? "即將登場" : "最新紀念"}</span><strong>活動紀念</strong></div>
+          <div class="ref-badge-wrap"><img src={featured ? thumbnail(featured.imageUrl) : "/brand/titsia-app-icon-512.png"} alt="" /></div>
           <div class="ref-drop-copy">
-            <h2>8 月線上讀書會</h2>
-            <p>兆量富足教育協會 · 2026 年 8 月 9 日</p>
+            <h2>{featured?.title ?? "活動紀念"}</h2>
+            <p>{featured ? `${featured.issuer} · ${taipeiDate(featured.startsAt)}` : "兆量富足教育協會"}</p>
           </div>
         </div>
         <span class="ref-chip ref-chip-study">共同學習</span>
@@ -101,9 +111,9 @@ import CollectionSearch from "../components/CollectionSearch";
       <div class="ref-continuity">
         <p class="ref-continuity-label">統一呈現</p>
         <div class="ref-continuity-grid">
-          <article><small>2026 年 7 月以前</small><h3>歷史 POAP Archive</h3><p>鏈上 Token、Drop 資料與圖片快照</p><span class="ref-status ref-status-ready">Archive 已接入</span></article>
+          <article><small>2026 年 7 月以前</small><h3>歷史 POAP</h3><p>過去領取的紀念與圖片，都完整保存</p><span class="ref-status ref-status-ready">可以查詢</span></article>
           <div class="ref-arrow" aria-hidden="true">＋</div>
-          <article><small>2026 年 8 月以後</small><h3>新的 Base 紀念物</h3><p>發行、領取、鑄造與收藏</p><span class="ref-status ref-status-ready">MVP 已可測試</span></article>
+          <article><small>2026 年 8 月以後</small><h3>新的 Base 紀念物</h3><p>發行、領取、鑄造與收藏</p><span class="ref-status ref-status-ready">發行中</span></article>
         </div>
       </div>
     </div>
@@ -117,18 +127,20 @@ import CollectionSearch from "../components/CollectionSearch";
       </div>
     </div>
     <div class="ref-container relative z-10">
-      <div class="ref-section-label"><strong>03</strong><span>最新發行</span></div>
-      <h2 class="ref-section-title">故事從這一枚<span>繼續</span></h2>
+      <div class="ref-section-label"><strong>03</strong><span>最近發行</span></div>
+      <h2 class="ref-section-title">最近留下的<span>紀念</span></h2>
 
-      <article class="ref-feature-drop">
-        <div class="ref-feature-art"><div class="badge-art"></div></div>
-        <div class="ref-feature-copy">
-          <div class="ref-feature-tags"><span>DROP #001</span><strong>活動限定</strong></div>
-          <h3>8 月線上讀書會</h3>
-          <p>兆量富足教育協會 · 2026 年 8 月 9 日 · 線上鑄造</p>
-          <b>參與者請使用活動現場提供的 QR Code</b>
-        </div>
-      </article>
+      {recent.length > 0 && (
+        <ul class="ref-recent">
+          {recent.map((event) => (
+            <li>
+              <img src={thumbnail(event.imageUrl)} alt="" loading="lazy" decoding="async" />
+              <h3>{event.title}</h3>
+              <p>{taipeiDate(event.startsAt)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
 
       <div class="ref-community">
         <div><p class="ref-kicker">誰正在使用？</p><h3>先從我們自己的社群開始</h3><p>目前由兆量富足教育協會發行，為讀書會、課程與社群活動留下可驗證的共同記錄。</p></div>

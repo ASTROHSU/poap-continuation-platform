@@ -73,6 +73,7 @@ import {
 import {
   fetchLiveClaim,
   fetchLiveCollectors,
+  fetchEventShowcase,
   fetchLiveEvent,
   fetchLiveHoldings,
   markLiveClaimMinted,
@@ -878,6 +879,15 @@ app.get("/api/live/events/:slug/collectors", async (context) => {
     throw new ApiError(404, "This claim event is unavailable.", "live_event_not_found");
   }
   return context.json(collectors, 200, { "Cache-Control": "public, max-age=30" });
+});
+
+app.get("/api/live/events", async (context) => {
+  const limited = await enforceRateLimit(context.env.BROWSE_RATE_LIMITER, context.req.raw);
+  if (limited) return limited;
+  assertNoQuery(new URL(context.req.url));
+  return context.json(await fetchEventShowcase(context.env.LIVE_DB), 200, {
+    "Cache-Control": "public, max-age=300",
+  });
 });
 
 app.get("/api/live/events/:slug", async (context) => {
