@@ -470,6 +470,40 @@ svg {
 #community {
   background: white;
 }
+.skyline {
+  --skyline-paper: #f5f4ff;
+  --skyline-ink: #c9c2ff;
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: max(100%, 60rem);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+.skyline svg {
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+.skyline-small {
+  --skyline-paper: white;
+  bottom: 100%;
+  left: auto;
+  right: 2.6rem;
+  width: 31rem;
+  transform: none;
+}
+@media (max-width: 77rem) {
+  .skyline-small {
+    display: none;
+  }
+}
+.skyline .n {
+  fill: none;
+}
+.skyline .l {
+  stroke: #f3bfd0;
+}
 .ref-ghost-line {
   position: absolute;
   top: 1.25rem;
@@ -536,6 +570,7 @@ svg {
   color: #5e58a5;
 }
 .ref-story-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.5rem;
@@ -854,7 +889,7 @@ svg {
   position: relative;
   overflow: hidden;
   background: #f5f4ff;
-  padding: 5rem 1.5rem 6rem;
+  padding: 5rem 1.5rem calc(max(19.5vw, 11.7rem) + 1.5rem);
   text-align: center;
 }
 .ref-cta h2 {
@@ -1733,7 +1768,7 @@ svg {
     font-size: 1.65rem;
   }
   .ref-cta {
-    padding: 4.2rem 1rem 5rem;
+    padding: 4.2rem 1rem 13rem;
   }
   .sunset-notice {
     align-items: flex-start;
